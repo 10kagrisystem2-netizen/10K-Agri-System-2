@@ -17,12 +17,13 @@ import {
   formatPlantWorkspaceName,
   getWorkspaceSyncErrorSummary,
   inferMaterialSector,
+  inferMovementTag,
   missingCatalogEntities,
   normalizePlantSectionTarget,
   resolvedDispatchStatus,
   resolveRole,
   todayIsoDate
-} from "./operations.js?v=20261203b";
+} from "./operations.js?v=20261203c";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -876,82 +877,18 @@ export function renderRecoveryTab(state, activeRole) {
 }
 
 export function renderMaterialsTab(state, activeRole) {
-  const sub = state.materialsSubTab || "all";
+  const rawSub = state.materialsSubTab || "all";
+  const sub = rawSub === "bom" ? "all" : rawSub;
   const subNav = `
-    <div class="subtabs no-print">
-      <button type="button" class="chip ${sub === "all" ? "active" : ""}" data-materials-sub="all">All Materials (${state.rawMaterials.length})</button>
-      <button type="button" class="chip ${sub === "macro" ? "active" : ""}" data-materials-sub="macro">Macro Materials</button>
-      <button type="button" class="chip ${sub === "micro" ? "active" : ""}" data-materials-sub="micro">Micro Materials (Fast / Slow / Non-Moving)</button>
-      <button type="button" class="chip ${sub === "bom" ? "active" : ""}" data-materials-sub="bom">Feed BOM Formulas (${state.boms.length})</button>
+    <div class="subtabs no-print" style="justify-content:space-between; align-items:center;">
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="chip ${sub === "all" ? "active" : ""}" data-materials-sub="all">All Materials (${state.rawMaterials.length})</button>
+        <button type="button" class="chip ${sub === "macro" ? "active" : ""}" data-materials-sub="macro">Macro Materials</button>
+        <button type="button" class="chip ${sub === "micro" ? "active" : ""}" data-materials-sub="micro">Micro Materials (Fast / Slow / Non-Moving)</button>
+      </div>
+      <button type="button" class="btn btn-sm" data-goto-tab="bom">Open Feed BOM Tab (${state.boms.length}) →</button>
     </div>
   `;
-
-  if (sub === "bom") {
-    const matByName = new Map(state.rawMaterials.map((m) => [String(m.name || "").trim().toLowerCase(), m]));
-    return `
-      ${subNav}
-      <div class="card" style="display:grid; gap:12px;">
-        <div class="section-head" style="margin-bottom:0;">
-          <h3>Feed BOM Formulas (${state.boms.length})</h3>
-          ${activeRole.canWriteOperations ? `<button id="bom-add-btn" class="btn btn-primary btn-sm">+ Create BOM Formula</button>` : ""}
-        </div>
-        ${
-          state.boms.length
-            ? `<div class="two-col">
-                ${state.boms
-                  .map((bom) => {
-                    const totalPct = (bom.lines || []).reduce((s, l) => s + Number(l.inclusionPct || 0), 0);
-                    let minBatches = Infinity;
-                    const linesHtml = (bom.lines || [])
-                      .map((l) => {
-                        const reqKg = (Number(bom.batchBaseKg || 1000) * Number(l.inclusionPct || 0)) / 100;
-                        const mat = matByName.get(String(l.materialName || "").trim().toLowerCase());
-                        const onHand = mat ? Number(mat.currentStockKg || 0) : 0;
-                        const maxB = reqKg > 0 ? Math.floor(onHand / reqKg) : 999;
-                        if (maxB < minBatches) minBatches = maxB;
-                        return `<tr>
-                          <td>${escapeHtml(l.materialName)}</td>
-                          <td>${formatNum(l.inclusionPct, 2)}%</td>
-                          <td>${formatNum(reqKg, 1)} kg</td>
-                          <td>${mat ? `${formatNum(onHand, 0)} kg (${maxB}x)` : "Not in stock"}</td>
-                        </tr>`;
-                      })
-                      .join("");
-                    const readyBatches = Number.isFinite(minBatches) ? minBatches : 0;
-                    return `
-                      <div class="card" style="display:grid; gap:10px;">
-                        <div class="section-head" style="margin-bottom:0;">
-                          <div>
-                            <strong>${escapeHtml(bom.productName)}</strong>
-                            <div style="font-size:12px;color:var(--muted)">${escapeHtml(bom.section)} • Batch ${formatNum(bom.batchBaseKg, 0)} kg • Inclusion ${formatNum(totalPct, 1)}%</div>
-                          </div>
-                          ${statusPill(readyBatches >= 3 ? "Healthy" : readyBatches >= 1 ? "Low Watch" : "Critical")}
-                        </div>
-                        <div style="font-size:12px; color:var(--muted);">Max millable batches from current raw stock: <strong>${readyBatches}</strong></div>
-                        <div class="table-wrap">
-                          <table>
-                            <thead><tr><th>Ingredient</th><th>%</th><th>Per Batch</th><th>Stock</th></tr></thead>
-                            <tbody>${linesHtml}</tbody>
-                          </table>
-                        </div>
-                        ${
-                          activeRole.canWriteOperations
-                            ? `<div class="action-cell">
-                                <button class="btn btn-sm" data-edit-bom="${escapeHtml(bom.id)}">Edit Formula</button>
-                                <button class="btn btn-danger btn-sm" data-delete-bom="${escapeHtml(bom.id)}">Delete</button>
-                              </div>`
-                            : ""
-                        }
-                      </div>
-                    `;
-                  })
-                  .join("")}
-              </div>`
-            : `<div class="empty-state">No Feed BOM formulas saved yet. Click "+ Create BOM Formula" to add one.</div>`
-        }
-      </div>
-    `;
-  }
 
   const forecasts = computeRawMaterialForecasts({
     materials: state.rawMaterials,
@@ -1063,6 +1000,194 @@ export function renderMaterialsTab(state, activeRole) {
           </tbody>
         </table>
       </div>
+    </div>
+  `;
+}
+
+export function renderBomTab(state, activeRole) {
+  const secFilter = state.sectionFilter || "ALL";
+  const q = String(state.searchText || "").trim().toLowerCase();
+  const scaleOverrideKg = state.bomBatchScaleKg ? Math.max(1, Number(state.bomBatchScaleKg)) : null;
+
+  const matById = new Map((state.rawMaterials || []).map((m) => [m.id, m]));
+  const matByName = new Map((state.rawMaterials || []).map((m) => [String(m.name || "").trim().toLowerCase(), m]));
+
+  const filteredBoms = (state.boms || []).filter((bom) => {
+    if (secFilter !== "ALL" && bom.section !== secFilter) return false;
+    if (!q) return true;
+    const baseHit =
+      String(bom.productName || "").toLowerCase().includes(q) ||
+      String(bom.section || "").toLowerCase().includes(q) ||
+      String(bom.notes || "").toLowerCase().includes(q);
+    if (baseHit) return true;
+    return (bom.lines || []).some(
+      (l) =>
+        String(l.materialName || "").toLowerCase().includes(q) ||
+        String(l.category || "").toLowerCase().includes(q) ||
+        String(l.notes || "").toLowerCase().includes(q)
+    );
+  });
+
+  const distinctUsed = new Set();
+  let readyCount = 0;
+  for (const bom of filteredBoms) {
+    let minB = Infinity;
+    const effectiveBase = scaleOverrideKg || Number(bom.batchBaseKg || 1000);
+    for (const l of bom.lines || []) {
+      const nameLower = String(l.materialName || "").trim().toLowerCase();
+      if (nameLower) distinctUsed.add(nameLower);
+      const reqKg = (effectiveBase * Number(l.inclusionPct || 0)) / 100;
+      const mat = matById.get(l.materialId) || matByName.get(nameLower);
+      const onHand = mat ? Number(mat.currentStockKg || 0) : 0;
+      const maxB = reqKg > 0 ? Math.floor(onHand / reqKg) : 999;
+      if (maxB < minB) minB = maxB;
+    }
+    if (Number.isFinite(minB) && minB >= 1) readyCount += 1;
+  }
+
+  return `
+    ${renderActivePlantFilterBanner(secFilter)}
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Feed BOM Formulas</div>
+        <div class="kpi-value">${filteredBoms.length}</div>
+        <div class="kpi-sub">${(state.boms || []).length} total recipes saved</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Ready to Mill</div>
+        <div class="kpi-value">${readyCount} / ${filteredBoms.length}</div>
+        <div class="kpi-sub">Formulas with ≥ 1 batch stocked</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Raw Materials Available</div>
+        <div class="kpi-value">${(state.rawMaterials || []).length}</div>
+        <div class="kpi-sub">All existing &amp; added materials synced</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Ingredients Used</div>
+        <div class="kpi-value">${distinctUsed.size}</div>
+        <div class="kpi-sub">Distinct ingredients in view</div>
+      </div>
+    </div>
+
+    <div class="card" style="display:grid; gap:12px;">
+      <div class="section-head" style="margin-bottom:0;">
+        <h3>Feed Bill of Materials (${filteredBoms.length})</h3>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <input id="tab-search" class="search-input" placeholder="Search feed product, section or ingredient..." value="${escapeHtml(state.searchText)}" />
+          ${
+            activeRole.canWriteOperations
+              ? `<button id="bom-add-raw-btn" type="button" class="btn btn-sm">+ Add Raw Material</button>
+                 <button id="bom-add-btn" type="button" class="btn btn-primary btn-sm">+ Create BOM Formula</button>`
+              : ""
+          }
+          <button type="button" class="btn btn-sm" data-goto-tab="materials">Raw Materials (${(state.rawMaterials || []).length})</button>
+          <button id="export-csv-btn" type="button" class="btn btn-sm">Export CSV</button>
+        </div>
+      </div>
+
+      <div class="sim-bar no-print">
+        <div class="sim-group">
+          <label for="bom-section-filter">Plant:</label>
+          <select id="bom-section-filter">
+            <option value="ALL" ${secFilter === "ALL" ? "selected" : ""}>All Plants</option>
+            ${PLANT_SECTIONS.map((s) => `<option value="${s}" ${secFilter === s ? "selected" : ""}>${s}</option>`).join("")}
+          </select>
+        </div>
+        <div class="sim-group">
+          <label for="bom-scale-select">Batch Scale:</label>
+          <select id="bom-scale-select">
+            <option value="" ${scaleOverrideKg === null ? "selected" : ""}>Formula Base</option>
+            ${[500, 1000, 2000, 5000]
+              .map((kg) => `<option value="${kg}" ${scaleOverrideKg === kg ? "selected" : ""}>${formatNum(kg, 0)} kg</option>`)
+              .join("")}
+          </select>
+        </div>
+      </div>
+
+      ${
+        filteredBoms.length
+          ? `<div class="two-col">
+              ${filteredBoms
+                .map((bom) => {
+                  const effectiveBatchKg = scaleOverrideKg || Number(bom.batchBaseKg || 1000);
+                  const totalPct = (bom.lines || []).reduce((s, l) => s + Number(l.inclusionPct || 0), 0);
+                  let macroPct = 0;
+                  let microPct = 0;
+                  let minBatches = Infinity;
+
+                  const linesHtml = (bom.lines || [])
+                    .map((l) => {
+                      const pct = Number(l.inclusionPct || 0);
+                      const reqKg = (effectiveBatchKg * pct) / 100;
+                      const nameLower = String(l.materialName || "").trim().toLowerCase();
+                      const mat = matById.get(l.materialId) || matByName.get(nameLower);
+                      const sector = inferMaterialSector(
+                        mat || { name: l.materialName, category: l.category, supplierName: l.notes }
+                      );
+                      if (sector.isMicro) microPct += pct;
+                      else macroPct += pct;
+                      const movTag = inferMovementTag(
+                        mat || { name: l.materialName, category: l.category, supplierName: l.notes }
+                      );
+                      const onHand = mat ? Number(mat.currentStockKg || 0) : 0;
+                      const maxB = reqKg > 0 ? Math.floor(onHand / reqKg) : 999;
+                      if (maxB < minBatches) minBatches = maxB;
+                      return `<tr>
+                        <td>
+                          <strong>${escapeHtml(l.materialName)}</strong>
+                          <div style="font-size:10px;color:var(--muted)">${escapeHtml(movTag)}${l.category ? ` • ${escapeHtml(l.category)}` : ""}</div>
+                        </td>
+                        <td>${formatNum(pct, 2)}%</td>
+                        <td>${formatNum(reqKg, 1)} kg</td>
+                        <td>${mat ? `${formatNum(onHand, 0)} kg (${maxB}x)` : '<span class="pill pill-warn">Not in stock</span>'}</td>
+                      </tr>`;
+                    })
+                    .join("");
+
+                  const readyBatches = Number.isFinite(minBatches) ? minBatches : 0;
+                  return `
+                    <div class="card" style="display:grid; gap:10px;">
+                      <div class="section-head" style="margin-bottom:0;">
+                        <div>
+                          <strong>${escapeHtml(bom.productName)}</strong>
+                          <div style="font-size:12px;color:var(--muted)">
+                            ${escapeHtml(bom.section)} • Batch ${formatNum(effectiveBatchKg, 0)} kg${scaleOverrideKg ? ` (base ${formatNum(bom.batchBaseKg, 0)} kg)` : ""} • Total ${formatNum(totalPct, 1)}%
+                          </div>
+                          <div style="font-size:11px;color:var(--muted)">
+                            Macro ${formatNum(macroPct, 1)}% • Micro ${formatNum(microPct, 1)}% • ${(bom.lines || []).length} ingredients
+                          </div>
+                        </div>
+                        ${statusPill(readyBatches >= 3 ? "Healthy" : readyBatches >= 1 ? "Low Watch" : "Critical")}
+                      </div>
+                      <div style="font-size:12px; color:var(--muted);">Max millable batches from current raw stock: <strong>${readyBatches}</strong></div>
+                      <div class="table-wrap" style="max-height:310px; overflow-y:auto;">
+                        <table>
+                          <thead><tr><th>Ingredient</th><th>%</th><th>Per Batch</th><th>Stock</th></tr></thead>
+                          <tbody>${linesHtml}</tbody>
+                        </table>
+                      </div>
+                      ${bom.notes ? `<div style="font-size:11px; color:var(--muted);">Note: ${escapeHtml(bom.notes)}</div>` : ""}
+                      ${
+                        activeRole.canWriteOperations
+                          ? `<div class="action-cell">
+                              <button class="btn btn-sm" data-edit-bom="${escapeHtml(bom.id)}">Edit Formula</button>
+                              <button class="btn btn-sm" data-clone-bom="${escapeHtml(bom.id)}">Clone</button>
+                              <button class="btn btn-danger btn-sm" data-delete-bom="${escapeHtml(bom.id)}">Delete</button>
+                            </div>`
+                          : ""
+                      }
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>`
+          : `<div class="empty-state">${
+              (state.boms || []).length
+                ? "No Feed BOM formulas match the current search or plant filter."
+                : 'No Feed BOM formulas saved yet. Click "+ Create BOM Formula" to add one.'
+            }</div>`
+      }
     </div>
   `;
 }

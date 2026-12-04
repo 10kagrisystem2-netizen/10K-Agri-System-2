@@ -1679,3 +1679,32 @@ th {
   background: #ffffff;
 }
 
+.bom-picker-list {
+  display: grid;
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.bom-picker-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.bom-picker-item.is-checked {
+  border-color: var(--emerald);
+  background: #eaf4ee;
+}
+
+.bom-picker-item.is-added {
+  background: #f5f7f6;
+  opacity: 0.85;
+}
+

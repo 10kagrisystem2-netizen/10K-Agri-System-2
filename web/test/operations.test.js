@@ -53,6 +53,7 @@ import {
   buildSkuInventoryTsv,
   buildSkuInventoryXlsHtml,
   buildSkuUpdatePayload,
+  buildUnifiedBomMaterialList,
   buildWebInviteLink,
   buildWorkspaceInviteCode,
   buildWorkspaceInvitePayload,
@@ -1127,3 +1128,64 @@ test("parseBulkSkuCsv parses Excel SpreadsheetML 2003 XML (.xls) with ss:Index s
   assert.equal(parsed.rows[0].openingStockKg, 0);
   assert.equal(parsed.rows[0].defaultRemarks, "CRUMBLER");
 });
+
+test("buildUnifiedBomMaterialList merges existing, newly added, catalog, BOM history, and draft materials without duplicates", () => {
+  const unified = buildUnifiedBomMaterialList({
+    rawMaterials: [
+      {
+        id: "raw_corn",
+        name: "Whole Yellow Corn",
+        category: "Grains & Energy",
+        currentStockKg: 4200,
+        usageSharePct: 48
+      },
+      {
+        id: "raw_custom1",
+        name: "Fermented Copra Cake",
+        category: "Protein Meals",
+        currentStockKg: 850,
+        usageSharePct: 12
+      }
+    ],
+    extraMaterials: [
+      {
+        id: "raw_new_inline",
+        name: "Nano Trace Selenium",
+        category: "Minerals & Premix",
+        currentStockKg: 45,
+        usageSharePct: 0.5
+      }
+    ],
+    boms: [
+      {
+        productName: "Older Formula",
+        lines: [
+          { materialId: "", materialName: "Whole Yellow Corn", category: "Grains & Energy", inclusionPct: 50 },
+          { materialId: "hist_1", materialName: "Imported Fishmeal 65%", category: "Protein Meals", inclusionPct: 6 }
+        ]
+      }
+    ],
+    draftLines: [
+      { materialId: "", materialName: "Organic Toxin Binder Plus", category: "Additives & Binders", inclusionPct: 0.25 }
+    ]
+  });
+
+  const byLower = new Map(unified.map((m) => [m.name.toLowerCase(), m]));
+  // Includes live inventory (overrides catalog defaults & historical BOM line)
+  assert.equal(byLower.get("whole yellow corn")?.inInventory, true);
+  assert.equal(byLower.get("whole yellow corn")?.currentStockKg, 4200);
+  // Deduplicates case-insensitively
+  assert.equal(unified.filter((m) => m.name.toLowerCase() === "whole yellow corn").length, 1);
+  // Includes previously user-added inventory item
+  assert.equal(byLower.get("fermented copra cake")?.inInventory, true);
+  assert.equal(byLower.get("fermented copra cake")?.currentStockKg, 850);
+  // Includes inline-added material (for current & future BOMs)
+  assert.equal(byLower.get("nano trace selenium")?.inInventory, true);
+  assert.equal(byLower.get("nano trace selenium")?.currentStockKg, 45);
+  // Includes historical BOM custom material & draft line material
+  assert.equal(byLower.get("imported fishmeal 65%")?.sourceLabel, "Previous BOM Material");
+  assert.equal(byLower.get("organic toxin binder plus")?.sourceLabel, "Previous BOM Material");
+  // Also still includes remaining standard FEED_MATERIAL_CATALOG items
+  assert.ok(unified.length >= 55);
+});
+

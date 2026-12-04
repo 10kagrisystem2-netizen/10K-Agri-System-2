@@ -13,6 +13,7 @@ import {
   buildSkuImportTemplateTsv,
   buildSkuImportTemplateXls,
   buildSkuInventoryTsv,
+  buildUnifiedBomMaterialList,
   computeSkuSummaries,
   findMatchingExistingSku,
   formatKg,
@@ -20,13 +21,13 @@ import {
   inferMovementTag,
   parseBulkSkuCsv,
   todayIsoDate
-} from "./operations.js?v=20261203b";
+} from "./operations.js?v=20261203c";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261203b";
+} from "./snapshot.js?v=20261203c";
 
 export function escapeAttr(value) {
   return String(value ?? "")
@@ -1815,82 +1816,16 @@ export function openAdjustRawModal(mat, actions) {
   );
 }
 
-function buildUnifiedBomMaterialList(state, existingBom, draftLines = []) {
-  const byLower = new Map();
-
-  // 1. Live inventory materials (includes all user-added and user-edited materials)
-  for (const m of state.rawMaterials || []) {
-    const cleanName = String(m?.name || "").trim();
-    if (!cleanName) continue;
-    const key = cleanName.toLowerCase();
-    const sector = inferMaterialSector(m);
-    byLower.set(key, {
-      id: m.id || "",
-      name: cleanName,
-      category: RAW_CATEGORIES.includes(m.category) ? m.category : RAW_CATEGORIES[0],
-      sector,
-      movementTag: inferMovementTag(m),
-      defaultInclusionPct: Math.max(0.1, Number(m.usageSharePct || 5)),
-      currentStockKg: Math.max(0, Number(m.currentStockKg || 0)),
-      inInventory: true,
-      sourceLabel: `In Stock: ${formatKg(Number(m.currentStockKg || 0))} kg`
-    });
-  }
-
-  // 2. Standard 52-material plant catalog items missing from inventory
-  for (const spec of FEED_MATERIAL_CATALOG) {
-    const cleanName = String(spec.name || "").trim();
-    const key = cleanName.toLowerCase();
-    if (!cleanName || byLower.has(key)) continue;
-    const sector = inferMaterialSector({ name: cleanName, category: spec.category, supplierName: spec.defaultSupplier });
-    byLower.set(key, {
-      id: "",
-      name: cleanName,
-      category: RAW_CATEGORIES.includes(spec.category) ? spec.category : RAW_CATEGORIES[0],
-      sector,
-      movementTag: spec.movementTag || inferMovementTag({ name: cleanName, category: spec.category }),
-      defaultInclusionPct: Math.max(0.1, Number(spec.defaultInclusionPct || 1)),
-      currentStockKg: Math.max(0, Number(spec.defaultStockKg || 0)),
-      inInventory: false,
-      sourceLabel: `Catalog Default: ${formatKg(Number(spec.defaultStockKg || 0))} kg`
-    });
-  }
-
-  // 3. Previously used/edited ingredient names from saved BOMs or current draft lines
-  const historicalLines = [
-    ...((state.boms || []).flatMap((bom) => bom.lines || [])),
-    ...((existingBom?.lines || [])),
-    ...(draftLines || [])
-  ];
-  for (const line of historicalLines) {
-    const cleanName = String(line?.materialName || "").trim();
-    const key = cleanName.toLowerCase();
-    if (!cleanName || byLower.has(key)) continue;
-    const matProxy = { name: cleanName, category: line.category || RAW_CATEGORIES[0], supplierName: line.notes || "" };
-    const sector = inferMaterialSector(matProxy);
-    byLower.set(key, {
-      id: String(line?.materialId || ""),
-      name: cleanName,
-      category: RAW_CATEGORIES.includes(line?.category) ? line.category : RAW_CATEGORIES[0],
-      sector,
-      movementTag: inferMovementTag(matProxy),
-      defaultInclusionPct: Math.max(0.1, Number(line?.inclusionPct || 1)),
-      currentStockKg: 0,
-      inInventory: false,
-      sourceLabel: "Previous BOM Material"
-    });
-  }
-
-  return Array.from(byLower.values()).sort((a, b) => {
-    if (a.inInventory !== b.inInventory) return a.inInventory ? -1 : 1;
-    if (a.sector.isMicro !== b.sector.isMicro) return a.sector.isMicro ? 1 : -1;
-    return a.name.localeCompare(b.name);
-  });
-}
-
 export function openBomModal(state, existingBom, actions) {
-  const isEdit = Boolean(existingBom);
-  const initialPool = buildUnifiedBomMaterialList(state, existingBom, []);
+  const isEdit = Boolean(existingBom?.id);
+  const stagedNewMaterials = [];
+
+  const initialPool = buildUnifiedBomMaterialList({
+    rawMaterials: state.rawMaterials || [],
+    boms: state.boms || [],
+    existingBom,
+    draftLines: []
+  });
   const b = existingBom || {
     productName: state.skus[0]?.productName || "",
     section: state.skus[0]?.section || PLANT_SECTIONS[0],
@@ -1907,16 +1842,30 @@ export function openBomModal(state, existingBom, actions) {
   let draftLines = (
     b.lines && b.lines.length
       ? b.lines
-      : [{ materialId: initialPool[0]?.id || "", materialName: initialPool[0]?.name || "", category: initialPool[0]?.category || RAW_CATEGORIES[0], inclusionPct: 50 }]
+      : [
+          {
+            materialId: initialPool[0]?.id || "",
+            materialName: initialPool[0]?.name || "",
+            category: initialPool[0]?.category || RAW_CATEGORIES[0],
+            inclusionPct: 50
+          }
+        ]
   ).map((l) => ({ ...l }));
 
-  const unifiedMaterials = buildUnifiedBomMaterialList(state, existingBom, draftLines);
-  const unifiedByLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
+  const getUnifiedMaterials = () =>
+    buildUnifiedBomMaterialList({
+      rawMaterials: state.rawMaterials || [],
+      boms: state.boms || [],
+      existingBom,
+      draftLines,
+      extraMaterials: stagedNewMaterials
+    });
 
-  const matOptions = (selectedName) => {
+  const matOptions = (selectedName, unifiedMaterials) => {
     const selectedClean = String(selectedName || "").trim();
+    const byLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
     const list = [...unifiedMaterials];
-    if (selectedClean && !unifiedByLower.has(selectedClean.toLowerCase())) {
+    if (selectedClean && !byLower.has(selectedClean.toLowerCase())) {
       list.unshift({
         id: "",
         name: selectedClean,
@@ -1931,7 +1880,7 @@ export function openBomModal(state, existingBom, actions) {
     }
     return list
       .map((m) => {
-        const tag = m.inInventory ? `Stock ${formatKg(m.currentStockKg)} kg` : m.sourceLabel;
+        const tag = m.inInventory ? `Added • ${formatKg(m.currentStockKg)} kg` : m.sourceLabel;
         return `<option value="${escapeAttr(m.name)}" ${m.name.toLowerCase() === selectedClean.toLowerCase() ? "selected" : ""}>${escapeAttr(m.name)} (${escapeAttr(tag)})</option>`;
       })
       .join("");
@@ -1967,11 +1916,76 @@ export function openBomModal(state, existingBom, actions) {
           <div class="bom-toolbar">
             <label style="margin:0;">Ingredient Lines (<span id="bom-total-pct">0</span>%)</label>
             <div class="bom-toolbar-actions">
-              <button id="bom-add-all-btn" type="button" class="btn btn-sm">+ Add All Materials (${unifiedMaterials.length})</button>
-              <button id="bom-add-line-btn" type="button" class="btn btn-sm">+ Add Ingredient</button>
+              <button id="bom-pick-materials-btn" type="button" class="btn btn-sm">Pick Materials (${initialPool.length})</button>
+              <button id="bom-new-mat-btn" type="button" class="btn btn-sm">+ New Material</button>
+              <button id="bom-add-all-btn" type="button" class="btn btn-sm">+ Add All Materials (${initialPool.length})</button>
+              <button id="bom-add-line-btn" type="button" class="btn btn-sm">+ Add Row</button>
               <button id="bom-balance-btn" type="button" class="btn btn-sm hidden">Scale to 100%</button>
             </div>
           </div>
+
+          <div id="bom-new-mat-drawer" class="sku-csv-dropzone hidden" style="margin-top:8px; padding:10px 12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <strong style="font-size:12px;">Add New Raw Material (Saves to Inventory &amp; Future BOMs)</strong>
+              <button id="bom-new-mat-close-btn" type="button" class="btn btn-sm">Hide</button>
+            </div>
+            <div class="form-row-2">
+              <div class="form-field">
+                <label for="bom-nm-name">Material Name *</label>
+                <input id="bom-nm-name" type="text" placeholder="e.g., Fish Meal 60%" />
+              </div>
+              <div class="form-field">
+                <label for="bom-nm-cat">Category</label>
+                <select id="bom-nm-cat">
+                  ${RAW_CATEGORIES.map((c) => `<option value="${escapeAttr(c)}">${escapeAttr(c)}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-field">
+                <label for="bom-nm-stock">Current Stock (kg)</label>
+                <input id="bom-nm-stock" type="number" step="0.1" min="0" value="500" />
+              </div>
+              <div class="form-field">
+                <label for="bom-nm-pct">Inclusion in This BOM (%)</label>
+                <input id="bom-nm-pct" type="number" step="0.1" min="0.01" max="100" value="5" />
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-field">
+                <label for="bom-nm-reorder">Reorder Threshold (kg)</label>
+                <input id="bom-nm-reorder" type="number" step="1" min="0" value="200" />
+              </div>
+              <div class="form-field">
+                <label for="bom-nm-supplier">Supplier / Sector Note</label>
+                <input id="bom-nm-supplier" type="text" placeholder="e.g., Macro or Micro • Fast Moving" />
+              </div>
+            </div>
+            <div style="display:flex; justify-content:flex-end; gap:8px;">
+              <button id="bom-new-mat-save-btn" type="button" class="btn btn-primary btn-sm">Save Material &amp; Add to BOM</button>
+            </div>
+          </div>
+
+          <div id="bom-picker-drawer" class="sku-search-panel hidden" style="margin-top:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <strong style="font-size:12px;">Pick Materials (Includes Existing, Added &amp; Catalog)</strong>
+              <button id="bom-picker-close-btn" type="button" class="btn btn-sm">Done</button>
+            </div>
+            <div id="bom-picker-chips" class="chip-row" style="margin:0;"></div>
+            <div class="form-row-2">
+              <input id="bom-picker-search" type="search" placeholder="Search existing, added, or catalog materials..." />
+              <input id="bom-picker-pct" type="number" step="0.1" min="0.01" max="100" placeholder="Optional % override (blank = default)" />
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span id="bom-picker-count" style="font-size:11px; color:var(--muted);"></span>
+              <div class="bom-toolbar-actions">
+                <button id="bom-picker-add-selected-btn" type="button" class="btn btn-primary btn-sm" disabled>Add Selected (0)</button>
+                <button id="bom-picker-add-visible-btn" type="button" class="btn btn-sm">Add All Matching</button>
+              </div>
+            </div>
+            <div id="bom-picker-list" class="bom-picker-list"></div>
+          </div>
+
           <div id="bom-total-indicator" class="bom-summary-indicator"></div>
           <div id="bom-lines-box" style="display:grid; gap:8px; margin-top:6px; max-height:280px; overflow-y:auto; padding-right:2px;"></div>
         </div>
@@ -1983,14 +1997,163 @@ export function openBomModal(state, existingBom, actions) {
       </form>
     `,
     (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
       const form = root.querySelector("#bom-form");
       const linesBox = root.querySelector("#bom-lines-box");
       const totalLabel = root.querySelector("#bom-total-pct");
       const indicatorEl = root.querySelector("#bom-total-indicator");
+      const pickBtn = root.querySelector("#bom-pick-materials-btn");
+      const newMatBtn = root.querySelector("#bom-new-mat-btn");
       const addAllBtn = root.querySelector("#bom-add-all-btn");
       const balanceBtn = root.querySelector("#bom-balance-btn");
 
+      const newMatDrawer = root.querySelector("#bom-new-mat-drawer");
+      const nmNameInp = root.querySelector("#bom-nm-name");
+      const nmCatSel = root.querySelector("#bom-nm-cat");
+      const nmStockInp = root.querySelector("#bom-nm-stock");
+      const nmPctInp = root.querySelector("#bom-nm-pct");
+      const nmReorderInp = root.querySelector("#bom-nm-reorder");
+      const nmSupplierInp = root.querySelector("#bom-nm-supplier");
+      const nmSaveBtn = root.querySelector("#bom-new-mat-save-btn");
+
+      const pickerDrawer = root.querySelector("#bom-picker-drawer");
+      const pickerChipsEl = root.querySelector("#bom-picker-chips");
+      const pickerSearchInp = root.querySelector("#bom-picker-search");
+      const pickerPctInp = root.querySelector("#bom-picker-pct");
+      const pickerCountEl = root.querySelector("#bom-picker-count");
+      const pickerListEl = root.querySelector("#bom-picker-list");
+      const pickerAddSelBtn = root.querySelector("#bom-picker-add-selected-btn");
+      const pickerAddVisBtn = root.querySelector("#bom-picker-add-visible-btn");
+
+      let pickerSource = "all"; // all | added | catalog | macro | micro
+      let pickerQuery = "";
+      const pickerSelectedLower = new Set();
+
+      const appendUnifiedMaterial = (mat, pctOverride = null) => {
+        if (!mat) return;
+        const pct = pctOverride !== null && Number.isFinite(pctOverride) && pctOverride > 0
+          ? Math.min(100, Number(pctOverride))
+          : Math.min(100, Math.max(0.1, Number(mat.defaultInclusionPct || 1)));
+        draftLines.push({
+          materialId: mat.id || "",
+          materialName: mat.name,
+          category: mat.category || RAW_CATEGORIES[0],
+          inclusionPct: pct,
+          notes: mat.movementTag || ""
+        });
+      };
+
+      const renderPicker = () => {
+        if (pickerDrawer.classList.contains("hidden")) return;
+        const unifiedMaterials = getUnifiedMaterials();
+        const usedLower = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
+
+        const counts = {
+          all: unifiedMaterials.length,
+          added: unifiedMaterials.filter((m) => m.inInventory).length,
+          catalog: unifiedMaterials.filter((m) => !m.inInventory).length,
+          macro: unifiedMaterials.filter((m) => !m.sector.isMicro).length,
+          micro: unifiedMaterials.filter((m) => m.sector.isMicro).length
+        };
+
+        pickerChipsEl.innerHTML = [
+          ["all", `All (${counts.all})`],
+          ["added", `Existing / Added (${counts.added})`],
+          ["catalog", `Catalog (${counts.catalog})`],
+          ["macro", `Macro (${counts.macro})`],
+          ["micro", `Micro (${counts.micro})`]
+        ]
+          .map(
+            ([id, label]) =>
+              `<button type="button" class="chip ${pickerSource === id ? "active" : ""}" data-picker-src="${id}">${label}</button>`
+          )
+          .join("");
+
+        pickerChipsEl.querySelectorAll("[data-picker-src]").forEach((btn) => {
+          btn.onclick = () => {
+            pickerSource = btn.dataset.pickerSrc;
+            renderPicker();
+          };
+        });
+
+        const ql = pickerQuery.trim().toLowerCase();
+        const filtered = unifiedMaterials.filter((m) => {
+          if (pickerSource === "added" && !m.inInventory) return false;
+          if (pickerSource === "catalog" && m.inInventory) return false;
+          if (pickerSource === "macro" && m.sector.isMicro) return false;
+          if (pickerSource === "micro" && !m.sector.isMicro) return false;
+          if (!ql) return true;
+          return (
+            m.name.toLowerCase().includes(ql) ||
+            m.category.toLowerCase().includes(ql) ||
+            m.movementTag.toLowerCase().includes(ql) ||
+            m.sourceLabel.toLowerCase().includes(ql)
+          );
+        });
+
+        const addableFiltered = filtered.filter((m) => !usedLower.has(m.name.toLowerCase()));
+        const selectedReady = unifiedMaterials.filter(
+          (m) => pickerSelectedLower.has(m.name.toLowerCase()) && !usedLower.has(m.name.toLowerCase())
+        );
+
+        pickerCountEl.textContent = `${filtered.length} shown • ${addableFiltered.length} not yet in BOM`;
+        pickerAddSelBtn.textContent = `Add Selected (${selectedReady.length})`;
+        pickerAddSelBtn.disabled = selectedReady.length === 0;
+        pickerAddVisBtn.textContent = `Add All Matching (${addableFiltered.length})`;
+        pickerAddVisBtn.disabled = addableFiltered.length === 0;
+
+        pickerListEl.innerHTML = filtered.length
+          ? filtered
+              .map((m) => {
+                const key = m.name.toLowerCase();
+                const inBom = usedLower.has(key);
+                const checked = inBom || pickerSelectedLower.has(key);
+                return `
+                  <div class="bom-picker-item ${inBom ? "is-added" : checked ? "is-checked" : ""}">
+                    <label style="display:flex; align-items:center; gap:8px; flex:1; cursor:${inBom ? "default" : "pointer"}; margin:0;">
+                      <input type="checkbox" data-picker-chk="${escapeAttr(key)}" ${checked ? "checked" : ""} ${inBom ? "disabled" : ""} />
+                      <div style="display:grid; gap:1px;">
+                        <span style="font-weight:700; font-size:12px;">${escapeAttr(m.name)}</span>
+                        <span style="font-size:11px; color:var(--muted);">${escapeAttr(m.movementTag)} • ${escapeAttr(m.category)} • ${escapeAttr(m.sourceLabel)}</span>
+                      </div>
+                    </label>
+                    ${
+                      inBom
+                        ? `<span class="pill pill-neutral">In BOM</span>`
+                        : `<button type="button" class="btn btn-sm" data-picker-quick="${escapeAttr(key)}">+ Add</button>`
+                    }
+                  </div>
+                `;
+              })
+              .join("")
+          : `<div class="sku-search-empty">No materials match "${escapeAttr(pickerQuery)}". Click "+ New Material" above to create it.</div>`;
+
+        pickerListEl.querySelectorAll("[data-picker-chk]").forEach((chk) => {
+          chk.onchange = () => {
+            const k = chk.dataset.pickerChk;
+            if (chk.checked) pickerSelectedLower.add(k);
+            else pickerSelectedLower.delete(k);
+            renderPicker();
+          };
+        });
+
+        pickerListEl.querySelectorAll("[data-picker-quick]").forEach((btn) => {
+          btn.onclick = () => {
+            const k = btn.dataset.pickerQuick;
+            const mat = getUnifiedMaterials().find((m) => m.name.toLowerCase() === k);
+            if (!mat) return;
+            const rawPct = Number(pickerPctInp.value);
+            const pctOverride = pickerPctInp.value.trim() && Number.isFinite(rawPct) && rawPct > 0 ? rawPct : null;
+            appendUnifiedMaterial(mat, pctOverride);
+            pickerSelectedLower.delete(k);
+            renderLines();
+          };
+        });
+      };
+
       const updateTotal = () => {
+        const unifiedMaterials = getUnifiedMaterials();
+        const unifiedByLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
         const batchBaseKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
         const totalPct = draftLines.reduce((s, l) => s + Number(l.inclusionPct || 0), 0);
         const totalBatchReqKg = (totalPct / 100) * batchBaseKg;
@@ -2027,10 +2190,14 @@ export function openBomModal(state, existingBom, actions) {
         const missingFromBomCount = unifiedMaterials.filter((m) => !seenNames.has(m.name.toLowerCase())).length;
 
         totalLabel.textContent = totalPct.toFixed(2);
+        if (pickBtn) {
+          pickBtn.textContent = `Pick Materials (${unifiedMaterials.length})`;
+        }
         if (addAllBtn) {
-          addAllBtn.textContent = missingFromBomCount > 0
-            ? `+ Add All Materials (+${missingFromBomCount})`
-            : `All Materials Added (${unifiedMaterials.length})`;
+          addAllBtn.textContent =
+            missingFromBomCount > 0
+              ? `+ Add All Materials (+${missingFromBomCount})`
+              : `All Materials Added (${unifiedMaterials.length})`;
           addAllBtn.disabled = missingFromBomCount === 0;
         }
         if (balanceBtn) {
@@ -2049,7 +2216,7 @@ export function openBomModal(state, existingBom, actions) {
             <div class="bom-ind-cell">
               <span class="bom-ind-label">Total Stock Value</span>
               <strong>${escapeAttr(formatKg(totalAllMaterialStockKg))} kg</strong>
-              <span class="bom-ind-sub">${inventoryMatchedCount} edited/in-stock (${escapeAttr(formatKg(totalInventoryStockKg))} kg)${catalogNewCount > 0 ? ` • ${catalogNewCount} catalog` : ""}</span>
+              <span class="bom-ind-sub">${inventoryMatchedCount} existing/added (${escapeAttr(formatKg(totalInventoryStockKg))} kg)${catalogNewCount > 0 ? ` • ${catalogNewCount} catalog` : ""}</span>
             </div>
             <div class="bom-ind-cell">
               <span class="bom-ind-label">Batch Req. Amount</span>
@@ -2061,6 +2228,8 @@ export function openBomModal(state, existingBom, actions) {
       };
 
       const renderLines = () => {
+        const unifiedMaterials = getUnifiedMaterials();
+        const unifiedByLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
         const batchBaseKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
         linesBox.innerHTML = draftLines
           .map((l, idx) => {
@@ -2073,7 +2242,7 @@ export function openBomModal(state, existingBom, actions) {
             return `
               <div class="bom-line-wrap">
                 <div class="bom-line-row">
-                  <select data-bom-mat="${idx}">${matOptions(l.materialName)}</select>
+                  <select data-bom-mat="${idx}">${matOptions(l.materialName, unifiedMaterials)}</select>
                   <input data-bom-pct="${idx}" type="number" step="0.01" min="0" max="100" value="${escapeAttr(l.inclusionPct)}" />
                   <button type="button" class="btn btn-danger btn-sm" data-bom-del="${idx}" ${draftLines.length <= 1 ? "disabled" : ""}>×</button>
                 </div>
@@ -2086,7 +2255,8 @@ export function openBomModal(state, existingBom, actions) {
         linesBox.querySelectorAll("[data-bom-mat]").forEach((sel) => {
           sel.onchange = () => {
             const i = Number(sel.dataset.bomMat);
-            const meta = unifiedByLower.get(String(sel.value || "").trim().toLowerCase());
+            const liveMap = new Map(getUnifiedMaterials().map((m) => [m.name.toLowerCase(), m]));
+            const meta = liveMap.get(String(sel.value || "").trim().toLowerCase());
             draftLines[i].materialName = sel.value;
             draftLines[i].materialId = meta?.id || "";
             draftLines[i].category = meta?.category || RAW_CATEGORIES[0];
@@ -2101,7 +2271,8 @@ export function openBomModal(state, existingBom, actions) {
             if (metaEl) {
               const bKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
               const reqKg = (Math.max(0, Number(draftLines[i].inclusionPct || 0)) / 100) * bKg;
-              const meta = unifiedByLower.get(String(draftLines[i].materialName || "").trim().toLowerCase());
+              const liveMap = new Map(getUnifiedMaterials().map((m) => [m.name.toLowerCase(), m]));
+              const meta = liveMap.get(String(draftLines[i].materialName || "").trim().toLowerCase());
               metaEl.textContent = meta
                 ? `${meta.inInventory ? "On hand" : "Catalog"} ${formatKg(meta.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`
                 : `${formatKg(reqKg)} kg/run`;
@@ -2118,40 +2289,180 @@ export function openBomModal(state, existingBom, actions) {
           };
         });
         updateTotal();
+        renderPicker();
       };
 
       renderLines();
+
+      const onLiveMaterialsChanged = () => {
+        if (!document.body.contains(form)) {
+          window.removeEventListener("10k:rawMaterialsUpdated", onLiveMaterialsChanged);
+          return;
+        }
+        renderLines();
+      };
+      window.addEventListener("10k:rawMaterialsUpdated", onLiveMaterialsChanged);
 
       form.batchBaseKg.oninput = () => {
         renderLines();
       };
 
+      pickBtn.onclick = () => {
+        pickerDrawer.classList.toggle("hidden");
+        if (!pickerDrawer.classList.contains("hidden")) {
+          newMatDrawer.classList.add("hidden");
+          renderPicker();
+          pickerSearchInp.focus();
+        }
+      };
+      root.querySelector("#bom-picker-close-btn").onclick = () => {
+        pickerDrawer.classList.add("hidden");
+      };
+      pickerSearchInp.oninput = () => {
+        pickerQuery = pickerSearchInp.value;
+        renderPicker();
+      };
+      pickerAddSelBtn.onclick = () => {
+        const unifiedMaterials = getUnifiedMaterials();
+        const usedLower = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
+        const rawPct = Number(pickerPctInp.value);
+        const pctOverride = pickerPctInp.value.trim() && Number.isFinite(rawPct) && rawPct > 0 ? rawPct : null;
+        unifiedMaterials.forEach((m) => {
+          const k = m.name.toLowerCase();
+          if (pickerSelectedLower.has(k) && !usedLower.has(k)) {
+            appendUnifiedMaterial(m, pctOverride);
+            usedLower.add(k);
+          }
+        });
+        pickerSelectedLower.clear();
+        renderLines();
+      };
+      pickerAddVisBtn.onclick = () => {
+        const unifiedMaterials = getUnifiedMaterials();
+        const usedLower = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
+        const ql = pickerQuery.trim().toLowerCase();
+        const rawPct = Number(pickerPctInp.value);
+        const pctOverride = pickerPctInp.value.trim() && Number.isFinite(rawPct) && rawPct > 0 ? rawPct : null;
+        unifiedMaterials.forEach((m) => {
+          if (pickerSource === "added" && !m.inInventory) return;
+          if (pickerSource === "catalog" && m.inInventory) return;
+          if (pickerSource === "macro" && m.sector.isMicro) return;
+          if (pickerSource === "micro" && !m.sector.isMicro) return;
+          if (
+            ql &&
+            !m.name.toLowerCase().includes(ql) &&
+            !m.category.toLowerCase().includes(ql) &&
+            !m.movementTag.toLowerCase().includes(ql) &&
+            !m.sourceLabel.toLowerCase().includes(ql)
+          ) {
+            return;
+          }
+          if (!usedLower.has(m.name.toLowerCase())) {
+            appendUnifiedMaterial(m, pctOverride);
+            usedLower.add(m.name.toLowerCase());
+          }
+        });
+        pickerSelectedLower.clear();
+        renderLines();
+      };
+
+      newMatBtn.onclick = () => {
+        newMatDrawer.classList.toggle("hidden");
+        if (!newMatDrawer.classList.contains("hidden")) {
+          pickerDrawer.classList.add("hidden");
+          nmNameInp.focus();
+        }
+      };
+      root.querySelector("#bom-new-mat-close-btn").onclick = () => {
+        newMatDrawer.classList.add("hidden");
+      };
+      nmSaveBtn.onclick = async () => {
+        const name = String(nmNameInp.value || "").trim();
+        if (!name) {
+          actions.showToast?.("Enter a raw material name.");
+          nmNameInp.focus();
+          return;
+        }
+        const category = nmCatSel.value || RAW_CATEGORIES[0];
+        const currentStockKg = Math.max(0, Number(nmStockInp.value || 0));
+        const inclusionPct = Math.min(100, Math.max(0.01, Number(nmPctInp.value || 1)));
+        const reorderThresholdKg = Math.max(0, Number(nmReorderInp.value || 0));
+        const supplierName = String(nmSupplierInp.value || "").trim();
+
+        const existingMatch = (state.rawMaterials || []).find(
+          (m) => String(m.name || "").trim().toLowerCase() === name.toLowerCase()
+        );
+        let savedRecord = existingMatch || null;
+        if (!savedRecord && actions.createInlineRawMaterial) {
+          nmSaveBtn.disabled = true;
+          savedRecord = await actions.createInlineRawMaterial({
+            name,
+            category,
+            currentStockKg,
+            reorderThresholdKg,
+            usageSharePct: inclusionPct,
+            leadTimeDays: 4,
+            safetyDays: 2,
+            supplierName: supplierName || "Added via BOM",
+            alertsEnabled: true
+          });
+          nmSaveBtn.disabled = false;
+        }
+        const stagedObj = savedRecord || {
+          id: "",
+          name,
+          category,
+          currentStockKg,
+          reorderThresholdKg,
+          usageSharePct: inclusionPct,
+          leadTimeDays: 4,
+          safetyDays: 2,
+          supplierName: supplierName || "Added via BOM",
+          alertsEnabled: true,
+          inInventory: true
+        };
+        stagedNewMaterials.push(stagedObj);
+
+        const existingDraftIdx = draftLines.findIndex(
+          (l) => String(l.materialName || "").trim().toLowerCase() === name.toLowerCase()
+        );
+        if (existingDraftIdx >= 0) {
+          draftLines[existingDraftIdx].materialId = stagedObj.id || draftLines[existingDraftIdx].materialId;
+          draftLines[existingDraftIdx].category = stagedObj.category || category;
+          draftLines[existingDraftIdx].inclusionPct = inclusionPct;
+        } else {
+          draftLines.push({
+            materialId: stagedObj.id || "",
+            materialName: stagedObj.name || name,
+            category: stagedObj.category || category,
+            inclusionPct,
+            notes: stagedObj.supplierName || supplierName || ""
+          });
+        }
+
+        nmNameInp.value = "";
+        nmSupplierInp.value = "";
+        newMatDrawer.classList.add("hidden");
+        renderLines();
+      };
+
       root.querySelector("#bom-add-line-btn").onclick = () => {
+        const unifiedMaterials = getUnifiedMaterials();
         const used = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
         const nextMat = unifiedMaterials.find((m) => !used.has(m.name.toLowerCase())) || unifiedMaterials[0];
         if (!nextMat) return;
-        draftLines.push({
-          materialId: nextMat.id || "",
-          materialName: nextMat.name,
-          category: nextMat.category || RAW_CATEGORIES[0],
-          inclusionPct: Math.min(100, Math.max(0.1, Number(nextMat.defaultInclusionPct || 1)))
-        });
+        appendUnifiedMaterial(nextMat);
         renderLines();
       };
 
       if (addAllBtn) {
         addAllBtn.onclick = () => {
+          const unifiedMaterials = getUnifiedMaterials();
           const used = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
           const remaining = unifiedMaterials.filter((m) => !used.has(m.name.toLowerCase()));
           if (!remaining.length) return;
           for (const mat of remaining) {
-            draftLines.push({
-              materialId: mat.id || "",
-              materialName: mat.name,
-              category: mat.category || RAW_CATEGORIES[0],
-              inclusionPct: Math.min(100, Math.max(0.1, Number(mat.defaultInclusionPct || 1))),
-              notes: mat.movementTag || ""
-            });
+            appendUnifiedMaterial(mat);
           }
           renderLines();
         };
@@ -2183,10 +2494,33 @@ export function openBomModal(state, existingBom, actions) {
 
       form.onsubmit = async (e) => {
         e.preventDefault();
+        const unifiedMaterials = getUnifiedMaterials();
+        const unifiedByLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
+        const invByLower = new Map(
+          (state.rawMaterials || []).map((m) => [String(m.name || "").trim().toLowerCase(), m])
+        );
+        const missingInventoryToCreate = [];
+        const seenMissing = new Set();
+
         const syncedLines = draftLines.map((l) => {
           const cleanName = String(l.materialName || "").trim();
-          const mat = (state.rawMaterials || []).find((m) => String(m.name || "").trim().toLowerCase() === cleanName.toLowerCase());
-          const meta = unifiedByLower.get(cleanName.toLowerCase());
+          const key = cleanName.toLowerCase();
+          const mat = invByLower.get(key);
+          const meta = unifiedByLower.get(key);
+          if (cleanName && !mat && !seenMissing.has(key)) {
+            seenMissing.add(key);
+            missingInventoryToCreate.push({
+              name: cleanName,
+              category: meta?.category || l.category || RAW_CATEGORIES[0],
+              currentStockKg: Number(meta?.currentStockKg || 0),
+              reorderThresholdKg: Number(meta?.reorderThresholdKg || 100),
+              usageSharePct: Math.min(100, Math.max(0.1, Number(l.inclusionPct || meta?.defaultInclusionPct || 5))),
+              leadTimeDays: Number(meta?.leadTimeDays || 4),
+              safetyDays: Number(meta?.safetyDays || 2),
+              supplierName: meta?.supplierName || l.notes || "Added via BOM",
+              alertsEnabled: meta?.alertsEnabled !== false
+            });
+          }
           return {
             materialId: mat?.id || meta?.id || l.materialId || "",
             materialName: mat?.name || cleanName || meta?.name || "",
@@ -2195,14 +2529,19 @@ export function openBomModal(state, existingBom, actions) {
             notes: l.notes || ""
           };
         });
-        await actions.saveBom(existingBom, {
-          productName: form.productName.value,
-          section: form.section.value,
-          batchBaseKg: form.batchBaseKg.value,
-          yieldLossPct: form.yieldLossPct.value,
-          lines: syncedLines,
-          notes: form.notes.value
-        });
+        window.removeEventListener("10k:rawMaterialsUpdated", onLiveMaterialsChanged);
+        await actions.saveBom(
+          existingBom,
+          {
+            productName: form.productName.value,
+            section: form.section.value,
+            batchBaseKg: form.batchBaseKg.value,
+            yieldLossPct: form.yieldLossPct.value,
+            lines: syncedLines,
+            notes: form.notes.value
+          },
+          missingInventoryToCreate
+        );
       };
     }
   );

@@ -181,6 +181,112 @@ export function missingCatalogEntities(existingMaterials = [], isMicroFilter = n
   });
 }
 
+export function buildUnifiedBomMaterialList({
+  rawMaterials = [],
+  boms = [],
+  existingBom = null,
+  draftLines = [],
+  extraMaterials = []
+} = {}) {
+  const byLower = new Map();
+
+  // 1. Live inventory materials + newly created inline materials
+  const liveAndExtra = [...(rawMaterials || []), ...(extraMaterials || [])];
+  for (const m of liveAndExtra) {
+    const cleanName = String(m?.name || "").trim();
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    const prev = byLower.get(key);
+    const sector = inferMaterialSector(m);
+    const cat = RAW_CATEGORIES.includes(m.category) ? m.category : RAW_CATEGORIES[0];
+    const stockKg = Math.max(0, Number(m.currentStockKg ?? prev?.currentStockKg ?? 0));
+    byLower.set(key, {
+      id: m.id || prev?.id || "",
+      name: cleanName,
+      category: cat,
+      sector,
+      movementTag: inferMovementTag(m),
+      defaultInclusionPct: Math.max(0.1, Number(m.usageSharePct || prev?.defaultInclusionPct || 5)),
+      currentStockKg: stockKg,
+      inInventory: Boolean(m.id || m.inInventory !== false),
+      sourceLabel: `In Stock: ${formatKg(stockKg)} kg`,
+      supplierName: String(m.supplierName || prev?.supplierName || "").trim(),
+      reorderThresholdKg: Math.max(0, Number(m.reorderThresholdKg ?? prev?.reorderThresholdKg ?? 200)),
+      leadTimeDays: Math.max(1, Number(m.leadTimeDays ?? prev?.leadTimeDays ?? 4)),
+      safetyDays: Math.max(0, Number(m.safetyDays ?? prev?.safetyDays ?? 2)),
+      alertsEnabled: m.alertsEnabled !== false
+    });
+  }
+
+  // 2. Remaining standard catalog items not yet in inventory
+  for (const spec of FEED_MATERIAL_CATALOG) {
+    const cleanName = String(spec.name || "").trim();
+    const key = cleanName.toLowerCase();
+    if (!cleanName || byLower.has(key)) continue;
+    const sector = inferMaterialSector({
+      name: cleanName,
+      category: spec.category,
+      supplierName: spec.defaultSupplier
+    });
+    byLower.set(key, {
+      id: "",
+      name: cleanName,
+      category: RAW_CATEGORIES.includes(spec.category) ? spec.category : RAW_CATEGORIES[0],
+      sector,
+      movementTag: spec.movementTag || inferMovementTag({ name: cleanName, category: spec.category }),
+      defaultInclusionPct: Math.max(0.1, Number(spec.defaultInclusionPct || 1)),
+      currentStockKg: Math.max(0, Number(spec.defaultStockKg || 0)),
+      inInventory: false,
+      sourceLabel: `Catalog Default: ${formatKg(Number(spec.defaultStockKg || 0))} kg`,
+      supplierName: spec.defaultSupplier || "",
+      reorderThresholdKg: Number(spec.defaultReorderKg || 100),
+      leadTimeDays: Number(spec.defaultLeadDays || 4),
+      safetyDays: 2,
+      alertsEnabled: spec.sector !== "MICRO_NON_MOVING"
+    });
+  }
+
+  // 3. Previously added/edited custom materials referenced across all saved BOMs or active draft lines
+  const historicalLines = [
+    ...((boms || []).flatMap((bom) => bom?.lines || [])),
+    ...((existingBom?.lines || [])),
+    ...(draftLines || [])
+  ];
+  for (const line of historicalLines) {
+    const cleanName = String(line?.materialName || "").trim();
+    const key = cleanName.toLowerCase();
+    if (!cleanName || byLower.has(key)) continue;
+    const matProxy = {
+      name: cleanName,
+      category: line.category || RAW_CATEGORIES[0],
+      supplierName: line.notes || ""
+    };
+    const sector = inferMaterialSector(matProxy);
+    byLower.set(key, {
+      id: String(line?.materialId || ""),
+      name: cleanName,
+      category: RAW_CATEGORIES.includes(line?.category) ? line.category : RAW_CATEGORIES[0],
+      sector,
+      movementTag: inferMovementTag(matProxy),
+      defaultInclusionPct: Math.max(0.1, Number(line?.inclusionPct || 1)),
+      currentStockKg: 0,
+      inInventory: false,
+      sourceLabel: "Previous BOM Material",
+      supplierName: String(line?.notes || "").trim(),
+      reorderThresholdKg: 100,
+      leadTimeDays: 4,
+      safetyDays: 2,
+      alertsEnabled: true
+    });
+  }
+
+  return Array.from(byLower.values()).sort((a, b) => {
+    if (a.inInventory !== b.inInventory) return a.inInventory ? -1 : 1;
+    if (a.sector.isMicro !== b.sector.isMicro) return a.sector.isMicro ? 1 : -1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
 export const WORKSPACE_ROLES = {
   Admin: {
     label: "Admin",
@@ -3480,7 +3586,7 @@ export function answerLocalAgriBotQuestion(question, payload = {}) {
   // Raw Material / BOM query
   if (ql.includes("raw") || ql.includes("material") || ql.includes("bom") || ql.includes("corn") || ql.includes("soya") || ql.includes("restock") || ql.includes("ingredient")) {
     if (snap.rawForecasts.length === 0) {
-      return "No raw materials are loaded yet in this workspace. Open Materials & BOM to sync or add Macro & Micro stock.";
+      return "No raw materials are loaded yet in this workspace. Open Raw Materials to sync or add Macro & Micro stock.";
     }
     const urgent = snap.urgentRaw;
     const lines = [
