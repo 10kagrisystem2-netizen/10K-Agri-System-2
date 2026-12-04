@@ -22,13 +22,13 @@ import {
   inferMovementTag,
   parseBulkSkuCsv,
   todayIsoDate
-} from "./operations.js?v=20261204a";
+} from "./operations.js?v=20261204b";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261204a";
+} from "./snapshot.js?v=20261204b";
 
 export function escapeAttr(value) {
   return String(value ?? "")
@@ -46,6 +46,24 @@ export function closeModal() {
   root.innerHTML = "";
 }
 
+const HIDE_SEARCH_BTNS_KEY = "10k:hideDropdownSearchBtns";
+
+function getHideSearchBtnsPref() {
+  try {
+    return window.localStorage?.getItem(HIDE_SEARCH_BTNS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setHideSearchBtnsPref(hidden) {
+  try {
+    window.localStorage?.setItem(HIDE_SEARCH_BTNS_KEY, hidden ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function openModal(title, bodyHtml, onMount) {
   const root = document.getElementById("modal-root");
   if (!root) return;
@@ -53,7 +71,10 @@ export function openModal(title, bodyHtml, onMount) {
     <div class="modal" role="dialog" aria-modal="true" aria-label="${escapeAttr(title)}">
       <div class="modal-head">
         <h3>${escapeAttr(title)}</h3>
-        <button id="modal-close-btn" type="button" class="btn btn-sm">Close</button>
+        <div class="modal-head-actions">
+          <button id="modal-toggle-search-btns" type="button" class="btn btn-sm hidden">Hide Search</button>
+          <button id="modal-close-btn" type="button" class="btn btn-sm">Close</button>
+        </div>
       </div>
       ${bodyHtml}
     </div>
@@ -62,6 +83,33 @@ export function openModal(title, bodyHtml, onMount) {
   document.getElementById("modal-close-btn").onclick = closeModal;
   root.onclick = null;
   if (onMount) onMount(root);
+
+  const modalEl = root.querySelector(".modal");
+  const searchToggleBtn = root.querySelector("#modal-toggle-search-btns");
+  if (modalEl && searchToggleBtn && root.querySelector(".sku-search-toggle-btn")) {
+    const syncSearchPref = (isHidden) => {
+      modalEl.classList.toggle("hide-dropdown-search-btns", isHidden);
+      searchToggleBtn.textContent = isHidden ? "Show Search" : "Hide Search";
+      searchToggleBtn.title = isHidden
+        ? "Show hover Search buttons on dropdowns"
+        : "Hide hover Search buttons on dropdowns";
+      if (isHidden) {
+        root.querySelectorAll(".sku-search-panel").forEach((p) => p.classList.add("hidden"));
+        root.querySelectorAll(".sku-search-toggle-btn").forEach((b) => {
+          b.classList.remove("active");
+          b.setAttribute("aria-expanded", "false");
+        });
+        root.dispatchEvent(new CustomEvent("10k:hideDropdownSearchPanels"));
+      }
+    };
+    searchToggleBtn.classList.remove("hidden");
+    syncSearchPref(getHideSearchBtnsPref());
+    searchToggleBtn.onclick = () => {
+      const nextHidden = !modalEl.classList.contains("hide-dropdown-search-btns");
+      setHideSearchBtnsPref(nextHidden);
+      syncSearchPref(nextHidden);
+    };
+  }
 }
 
 export function openConfirmModal({ title, message, confirmLabel = "Confirm", danger = false, onConfirm }) {
@@ -113,6 +161,7 @@ function renderSkuSearchField({ idPrefix, skus, selectedProduct, disabled = fals
           <input type="search" id="${escapeAttr(idPrefix)}-sku-search" class="sku-search-input" placeholder="Search feed product or plant..." autocomplete="off" />
           <span id="${escapeAttr(idPrefix)}-sku-match-count" class="sku-match-count">${skus.length} SKUs</span>
           <button type="button" id="${escapeAttr(idPrefix)}-sku-search-clear" class="btn btn-sm sku-search-clear-btn hidden">Clear</button>
+          <button type="button" id="${escapeAttr(idPrefix)}-sku-search-hide" class="btn btn-sm sku-search-hide-btn">Hide</button>
         </div>
         <div id="${escapeAttr(idPrefix)}-sku-search-results" class="sku-search-results hidden"></div>
       </div>
@@ -125,6 +174,7 @@ function wireSkuSearchField(root, idPrefix, skus, form, onSelectSku = null) {
   const searchBox = root.querySelector(`#${idPrefix}-sku-search-box`);
   const searchInput = root.querySelector(`#${idPrefix}-sku-search`);
   const clearBtn = root.querySelector(`#${idPrefix}-sku-search-clear`);
+  const hideBtn = root.querySelector(`#${idPrefix}-sku-search-hide`);
   const countBadge = root.querySelector(`#${idPrefix}-sku-match-count`);
   const resultsEl = root.querySelector(`#${idPrefix}-sku-search-results`);
   const selectEl = form?.productName;
@@ -207,6 +257,13 @@ function wireSkuSearchField(root, idPrefix, skus, form, onSelectSku = null) {
     }
   };
 
+  const closeSearchPanel = () => {
+    searchBox.classList.add("hidden");
+    toggleBtn.setAttribute("aria-expanded", "false");
+    toggleBtn.classList.remove("active");
+    toggleBtn.blur();
+  };
+
   toggleBtn.onclick = () => {
     const willOpen = searchBox.classList.contains("hidden");
     searchBox.classList.toggle("hidden", !willOpen);
@@ -216,6 +273,8 @@ function wireSkuSearchField(root, idPrefix, skus, form, onSelectSku = null) {
       applyFilter(false);
       searchInput.focus();
       searchInput.select();
+    } else {
+      toggleBtn.blur();
     }
   };
 
@@ -225,14 +284,10 @@ function wireSkuSearchField(root, idPrefix, skus, form, onSelectSku = null) {
       e.preventDefault();
       applyFilter(true);
       if (selectEl.value) {
-        searchBox.classList.add("hidden");
-        toggleBtn.setAttribute("aria-expanded", "false");
-        toggleBtn.classList.remove("active");
+        closeSearchPanel();
       }
     } else if (e.key === "Escape") {
-      searchBox.classList.add("hidden");
-      toggleBtn.setAttribute("aria-expanded", "false");
-      toggleBtn.classList.remove("active");
+      closeSearchPanel();
     }
   };
 
@@ -241,6 +296,12 @@ function wireSkuSearchField(root, idPrefix, skus, form, onSelectSku = null) {
       searchInput.value = "";
       applyFilter(false);
       searchInput.focus();
+    };
+  }
+  if (hideBtn) {
+    hideBtn.onclick = () => {
+      closeSearchPanel();
+      hideBtn.blur();
     };
   }
 
@@ -2367,6 +2428,7 @@ export function openBomModal(state, existingBom, actions) {
                     />
                     <span data-bom-mat-match-count="${idx}" class="sku-match-count">${unifiedMaterials.length} items</span>
                     <button type="button" data-bom-mat-search-clear="${idx}" class="btn btn-sm sku-search-clear-btn ${isSearchOpen && activeMatSearchQuery ? "" : "hidden"}">Clear</button>
+                    <button type="button" data-bom-mat-search-hide="${idx}" class="btn btn-sm sku-search-hide-btn">Hide</button>
                   </div>
                   <div data-bom-mat-search-results="${idx}" class="sku-search-results"></div>
                 </div>
@@ -2447,6 +2509,14 @@ export function openBomModal(state, existingBom, actions) {
           };
         });
 
+        linesBox.querySelectorAll("[data-bom-mat-search-hide]").forEach((btn) => {
+          btn.onclick = () => {
+            activeMatSearchIdx = null;
+            activeMatSearchQuery = "";
+            renderLines();
+          };
+        });
+
         linesBox.querySelectorAll("[data-bom-pct]").forEach((inp) => {
           inp.oninput = () => {
             const i = Number(inp.dataset.bomPct);
@@ -2489,6 +2559,12 @@ export function openBomModal(state, existingBom, actions) {
       };
 
       renderLines();
+
+      const onHideAllPanels = () => {
+        activeMatSearchIdx = null;
+        activeMatSearchQuery = "";
+      };
+      root.addEventListener("10k:hideDropdownSearchPanels", onHideAllPanels);
 
       const onLiveMaterialsChanged = () => {
         if (!document.body.contains(form)) {
