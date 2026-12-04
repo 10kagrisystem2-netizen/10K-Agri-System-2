@@ -85,6 +85,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.ExportFileFormat
 import com.example.domain.OperationsCalculator
 import com.example.domain.ReportExporter
@@ -660,6 +661,7 @@ fun HistoryScreen(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = Icons.Filled.DeleteSweep,

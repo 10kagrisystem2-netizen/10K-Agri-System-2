@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -43,6 +44,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,10 +81,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.OperationsCalculator
 import com.example.model.BomIngredientLine
 import com.example.model.FeedBomEntity
 import com.example.model.MaterialSector
+import com.example.model.MicroMovementTag
 import com.example.model.PlantMaterialCatalog
 import com.example.model.PlantMaterialSpec
 import com.example.model.PlantSection
@@ -116,6 +121,106 @@ private data class DraftBomLineUi(
     val newSupplier: String = "",
     val alertsEnabled: Boolean = true
 )
+
+private data class BomUnifiedMaterialOption(
+    val keyLower: String,
+    val name: String,
+    val category: RawMaterialCategory,
+    val sector: MaterialSector,
+    val movementTag: MicroMovementTag,
+    val bomCode: String,
+    val defaultPct: Double,
+    val onHandKg: Double,
+    val isInInventory: Boolean,
+    val existingEntity: RawMaterialEntity?,
+    val catalogSpec: PlantMaterialSpec?
+)
+
+private fun buildUnifiedBomMaterialPool(
+    existingMaterials: List<RawMaterialEntity>,
+    existingBoms: List<FeedBomEntity>
+): List<BomUnifiedMaterialOption> {
+    val byLower = linkedMapOf<String, BomUnifiedMaterialOption>()
+
+    // 1. All live inventory materials (including user-added & user-edited items)
+    existingMaterials.forEach { mat ->
+        val cleanName = mat.name.trim()
+        if (cleanName.isBlank()) return@forEach
+        val key = cleanName.lowercase()
+        val cat = RawMaterialCategory.fromRaw(mat.category)
+        val spec = PlantMaterialCatalog.resolveSpecByName(cleanName)
+        val sector = PlantMaterialCatalog.inferSector(mat)
+        val tag = PlantMaterialCatalog.inferMovementTag(mat)
+        byLower[key] = BomUnifiedMaterialOption(
+            keyLower = key,
+            name = cleanName,
+            category = cat,
+            sector = sector,
+            movementTag = tag,
+            bomCode = spec?.bomCode ?: rawMaterialBomCode(cat),
+            defaultPct = mat.usageSharePct.coerceIn(0.1, 100.0),
+            onHandKg = mat.currentStockKg.coerceAtLeast(0.0),
+            isInInventory = true,
+            existingEntity = mat,
+            catalogSpec = spec
+        )
+    }
+
+    // 2. Remaining standard catalog items not yet in inventory
+    PlantMaterialCatalog.allSpecs.forEach { spec ->
+        val cleanName = spec.name.trim()
+        val key = cleanName.lowercase()
+        if (cleanName.isBlank() || key in byLower) return@forEach
+        byLower[key] = BomUnifiedMaterialOption(
+            keyLower = key,
+            name = cleanName,
+            category = spec.category,
+            sector = spec.sector,
+            movementTag = spec.movementTag,
+            bomCode = spec.bomCode,
+            defaultPct = spec.defaultInclusionPct.coerceIn(0.1, 100.0),
+            onHandKg = spec.defaultStockKg.coerceAtLeast(0.0),
+            isInInventory = false,
+            existingEntity = null,
+            catalogSpec = spec
+        )
+    }
+
+    // 3. Previously saved/edited materials referenced in existing BOM recipes
+    existingBoms.flatMap { it.lines }.forEach { line ->
+        val cleanName = line.materialName.trim()
+        val key = cleanName.lowercase()
+        if (cleanName.isBlank() || key in byLower) return@forEach
+        val cat = RawMaterialCategory.fromRaw(line.category)
+        val proxy = RawMaterialEntity(
+            id = line.materialId,
+            name = cleanName,
+            category = cat.label,
+            supplierName = line.notes
+        )
+        val sector = PlantMaterialCatalog.inferSector(proxy)
+        val tag = PlantMaterialCatalog.inferMovementTag(proxy)
+        byLower[key] = BomUnifiedMaterialOption(
+            keyLower = key,
+            name = cleanName,
+            category = cat,
+            sector = sector,
+            movementTag = tag,
+            bomCode = rawMaterialBomCode(cat),
+            defaultPct = line.inclusionPct.coerceIn(0.1, 100.0),
+            onHandKg = 0.0,
+            isInInventory = false,
+            existingEntity = null,
+            catalogSpec = null
+        )
+    }
+
+    return byLower.values.sortedWith(
+        compareByDescending<BomUnifiedMaterialOption> { it.isInInventory }
+            .thenBy { it.sector.ordinal }
+            .thenBy { it.name.lowercase() }
+    )
+}
 
 @Composable
 fun BomRecipeCard(
@@ -489,6 +594,7 @@ fun BomRecipeCard(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
+            properties = DialogProperties(dismissOnClickOutside = false),
             title = { Text("Delete Bill of Materials?") },
             text = {
                 Text("Remove the BOM recipe for ${bom.productName}? Existing raw materials remain in inventory, and forecasts will fall back to item mix share %.")
@@ -745,10 +851,97 @@ fun BomFormulaBuilderCard(
         }
     }
 
+    val unifiedPool = remember(existingMaterials, existingBoms) {
+        buildUnifiedBomMaterialPool(existingMaterials, existingBoms)
+    }
+    val existingByLower = remember(existingMaterials) {
+        existingMaterials.associateBy { it.name.trim().lowercase() }
+    }
+    val unifiedByLower = remember(unifiedPool) {
+        unifiedPool.associateBy { it.keyLower }
+    }
+    val draftNamesLower = draftLines.map { it.materialName.trim().lowercase() }.toSet()
+    val missingFromDraft = unifiedPool.filter { it.keyLower !in draftNamesLower }
+
+    fun appendUnifiedOption(opt: BomUnifiedMaterialOption, pctOverride: Double? = null) {
+        val pct = (pctOverride ?: opt.defaultPct).coerceIn(0.1, 100.0)
+        val existing = opt.existingEntity ?: existingByLower[opt.keyLower]
+        if (existing != null) {
+            draftLines.add(
+                DraftBomLineUi(
+                    key = nextKey++,
+                    materialId = existing.id,
+                    materialName = existing.name,
+                    category = RawMaterialCategory.fromRaw(existing.category),
+                    inclusionPctText = String.format("%.1f", pct),
+                    notes = existing.supplierName,
+                    isNewMaterial = false
+                )
+            )
+        } else if (opt.catalogSpec != null) {
+            val spec = opt.catalogSpec
+            draftLines.add(
+                DraftBomLineUi(
+                    key = nextKey++,
+                    materialId = "",
+                    materialName = spec.name,
+                    category = spec.category,
+                    inclusionPctText = String.format("%.1f", pct),
+                    notes = spec.movementTag.label,
+                    isNewMaterial = true,
+                    newStockKg = spec.defaultStockKg,
+                    newReorderKg = spec.defaultReorderKg,
+                    newLeadDays = spec.defaultLeadDays,
+                    newSafetyDays = if (spec.sector == MaterialSector.MACRO) 3L else 5L,
+                    newSupplier = spec.defaultSupplier,
+                    alertsEnabled = spec.sector != MaterialSector.MICRO_NON_MOVING
+                )
+            )
+        } else {
+            draftLines.add(
+                DraftBomLineUi(
+                    key = nextKey++,
+                    materialId = "",
+                    materialName = opt.name,
+                    category = opt.category,
+                    inclusionPctText = String.format("%.1f", pct),
+                    notes = opt.movementTag.label,
+                    isNewMaterial = true,
+                    newStockKg = 0.0,
+                    newReorderKg = 100.0,
+                    newLeadDays = 4L,
+                    newSafetyDays = 3L,
+                    newSupplier = opt.movementTag.label,
+                    alertsEnabled = true
+                )
+            )
+        }
+    }
+
     val batchBaseKg = batchBaseKgText.toDoubleOrNull()?.coerceIn(1.0, 100_000.0) ?: 1000.0
     val totalInclusionPct = draftLines.sumOf { it.inclusionPctText.toDoubleOrNull() ?: 0.0 }
     val remainingPct = (100.0 - totalInclusionPct)
     val newMaterialsCount = draftLines.count { it.isNewMaterial }
+    val distinctDraftByLower = draftLines
+        .filter { it.materialName.trim().isNotEmpty() }
+        .associateBy { it.materialName.trim().lowercase() }
+    val addedMacroCount = draftLines.count { line ->
+        val sec = unifiedByLower[line.materialName.trim().lowercase()]?.sector
+            ?: PlantMaterialCatalog.inferSector(
+                RawMaterialEntity(name = line.materialName, category = line.category.label, supplierName = line.notes)
+            )
+        !sec.isMicro
+    }
+    val addedMicroCount = (draftLines.size - addedMacroCount).coerceAtLeast(0)
+    val matchedExistingStockKg = distinctDraftByLower.entries.sumOf { (key, _) ->
+        existingByLower[key]?.currentStockKg ?: 0.0
+    }
+    val matchedExistingCount = distinctDraftByLower.keys.count { it in existingByLower }
+    val addedNewStockKg = distinctDraftByLower.entries.sumOf { (key, line) ->
+        if (key in existingByLower) 0.0 else line.newStockKg.coerceAtLeast(0.0)
+    }
+    val totalAddedMaterialAmountKg = matchedExistingStockKg + addedNewStockKg
+    val totalBatchRequiredKg = (totalInclusionPct / 100.0) * batchBaseKg
 
     Card(
         shape = RoundedCornerShape(14.dp),
@@ -773,7 +966,7 @@ fun BomFormulaBuilderCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Add existing stocks or create brand-new raw materials straight into this mix table.",
+                        text = "Add all existing, edited & catalog materials or create brand-new raw materials straight into this mix table.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -940,18 +1133,41 @@ fun BomFormulaBuilderCard(
                             }
                         )
                         if (draftLines.isNotEmpty() && abs(remainingPct) > 0.15) {
-                            TextButton(
-                                onClick = {
-                                    val lastIdx = draftLines.lastIndex
-                                    val last = draftLines[lastIdx]
-                                    val lastPct = last.inclusionPctText.toDoubleOrNull() ?: 0.0
-                                    val balanced = (lastPct + remainingPct).coerceIn(0.1, 100.0)
-                                    draftLines[lastIdx] = last.copy(inclusionPctText = String.format("%.1f", balanced))
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (draftLines.size > 1 && totalInclusionPct > 0.0) {
+                                    TextButton(
+                                        onClick = {
+                                            var running = 0.0
+                                            draftLines.forEachIndexed { idx, row ->
+                                                val pct = (row.inclusionPctText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+                                                val scaled = if (idx == draftLines.lastIndex) {
+                                                    (100.0 - running).coerceAtLeast(0.1)
+                                                } else {
+                                                    val s = ((pct / totalInclusionPct) * 100.0).coerceAtLeast(0.1)
+                                                    running += s
+                                                    s
+                                                }
+                                                draftLines[idx] = row.copy(inclusionPctText = String.format("%.2f", scaled))
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("bom_scale_100_button")
+                                    ) {
+                                        Text("Scale 100%")
+                                    }
                                 }
-                            ) {
-                                Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Balance Last Row")
+                                TextButton(
+                                    onClick = {
+                                        val lastIdx = draftLines.lastIndex
+                                        val last = draftLines[lastIdx]
+                                        val lastPct = last.inclusionPctText.toDoubleOrNull() ?: 0.0
+                                        val balanced = (lastPct + remainingPct).coerceIn(0.1, 100.0)
+                                        draftLines[lastIdx] = last.copy(inclusionPctText = String.format("%.1f", balanced))
+                                    }
+                                ) {
+                                    Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Balance Last")
+                                }
                             }
                         }
                     }
@@ -970,10 +1186,10 @@ fun BomFormulaBuilderCard(
                     )
                     Text(
                         text = when {
-                            draftLines.isEmpty() -> "Add ingredients below using existing stock or brand-new raw materials."
+                            draftLines.isEmpty() -> "Add ingredients below from inventory, edited items, catalog, or create brand-new raw materials."
                             abs(remainingPct) <= 0.15 -> "Formula balanced at 100.0% (${OperationsCalculator.formatKg(batchBaseKg)} kg batch)."
                             remainingPct > 0 -> "${String.format("%.1f%%", remainingPct)} (${OperationsCalculator.formatKg((remainingPct / 100.0) * batchBaseKg)} kg) remaining to reach 100%."
-                            else -> "Over 100% by ${String.format("%.1f%%", -remainingPct)} — reduce ingredient % before saving."
+                            else -> "Over 100% by ${String.format("%.1f%%", -remainingPct)} — tap Scale 100% or adjust row percentages."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -981,10 +1197,83 @@ fun BomFormulaBuilderCard(
                 }
             }
 
+            // Total Amount Value of Materials Indicator
+            Surface(
+                color = ForestEmerald.copy(alpha = 0.09f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, ForestEmerald.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("bom_total_material_amount_indicator")
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "TOTAL MATERIALS AMOUNT VALUE",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = ForestEmerald
+                        )
+                        Text(
+                            text = "${draftLines.size} / ${unifiedPool.size} added",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Stock Value (On Hand)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${OperationsCalculator.formatKg(totalAddedMaterialAmountKg)} kg",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "$matchedExistingCount in stock • Macro $addedMacroCount / Micro $addedMicroCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "Batch Required",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${OperationsCalculator.formatKg(totalBatchRequiredKg)} kg",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "${String.format("%.1f%%", totalInclusionPct)} total mix",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
             // Action Buttons to Add Rows into BOM
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 OutlinedButton(
                     onClick = { showPickExistingDialog = true },
@@ -995,8 +1284,29 @@ fun BomFormulaBuilderCard(
                         .testTag("bom_pick_existing_button")
                 ) {
                     Icon(Icons.Filled.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("+ Existing", maxLines = 1)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Pick (${unifiedPool.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = {
+                        missingFromDraft.forEach { opt ->
+                            appendUnifiedOption(opt)
+                        }
+                    },
+                    enabled = missingFromDraft.isNotEmpty(),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("bom_add_all_materials_button")
+                ) {
+                    Icon(Icons.Filled.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (missingFromDraft.isNotEmpty()) "+ All (${missingFromDraft.size})" else "All Added",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Button(
                     onClick = { showNewMaterialDialog = true },
@@ -1011,8 +1321,8 @@ fun BomFormulaBuilderCard(
                         .testTag("bom_add_new_material_button")
                 ) {
                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("+ New Raw Mat", maxLines = 1)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("New Mat", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -1139,8 +1449,11 @@ fun BomFormulaBuilderCard(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val matchedMat = existingByLower[line.materialName.trim().lowercase()]
                                     Text(
-                                        text = if (line.isNewMaterial) {
+                                        text = if (matchedMat != null) {
+                                            "${line.category.label} • On hand ${OperationsCalculator.formatKg(matchedMat.currentStockKg)} kg"
+                                        } else if (line.isNewMaterial) {
                                             "${line.category.label} • Init ${OperationsCalculator.formatKg(line.newStockKg)} kg"
                                         } else {
                                             line.category.label
@@ -1197,11 +1510,18 @@ fun BomFormulaBuilderCard(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "BOM TOTAL (${draftLines.size} line${if (draftLines.size == 1) "" else "s"})",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            Column {
+                                Text(
+                                    text = "BOM TOTAL (${draftLines.size} line${if (draftLines.size == 1) "" else "s"})",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Total Material Stock: ${OperationsCalculator.formatKg(totalAddedMaterialAmountKg)} kg",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Text(
                                 text = "${String.format("%.1f%%", totalInclusionPct)} • ${OperationsCalculator.formatKg(totalBatchKg)} kg",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
@@ -1362,57 +1682,14 @@ fun BomFormulaBuilderCard(
 
     if (showPickExistingDialog) {
         BomExistingMaterialPickerDialog(
-            materials = existingMaterials,
-            alreadyAddedNames = draftLines.map { it.materialName.trim().lowercase() }.toSet(),
+            unifiedPool = unifiedPool,
+            alreadyAddedNames = draftNamesLower,
             onDismiss = { showPickExistingDialog = false },
-            onPickMaterial = { mat, pct ->
-                draftLines.add(
-                    DraftBomLineUi(
-                        key = nextKey++,
-                        materialId = mat.id,
-                        materialName = mat.name,
-                        category = RawMaterialCategory.fromRaw(mat.category),
-                        inclusionPctText = String.format("%.1f", pct),
-                        notes = mat.supplierName,
-                        isNewMaterial = false
-                    )
-                )
-                showPickExistingDialog = false
-            },
-            onPickCatalogSpec = { spec, pct ->
-                val existingMatch = existingMaterials.firstOrNull {
-                    it.name.equals(spec.name, ignoreCase = true)
-                }
-                if (existingMatch != null) {
-                    draftLines.add(
-                        DraftBomLineUi(
-                            key = nextKey++,
-                            materialId = existingMatch.id,
-                            materialName = existingMatch.name,
-                            category = RawMaterialCategory.fromRaw(existingMatch.category),
-                            inclusionPctText = String.format("%.1f", pct),
-                            notes = existingMatch.supplierName,
-                            isNewMaterial = false
-                        )
-                    )
-                } else {
-                    draftLines.add(
-                        DraftBomLineUi(
-                            key = nextKey++,
-                            materialId = "",
-                            materialName = spec.name,
-                            category = spec.category,
-                            inclusionPctText = String.format("%.1f", pct),
-                            notes = spec.movementTag.label,
-                            isNewMaterial = true,
-                            newStockKg = spec.defaultStockKg,
-                            newReorderKg = spec.defaultReorderKg,
-                            newLeadDays = spec.defaultLeadDays,
-                            newSafetyDays = if (spec.sector == MaterialSector.MACRO) 3L else 5L,
-                            newSupplier = spec.defaultSupplier,
-                            alertsEnabled = spec.sector != MaterialSector.MICRO_NON_MOVING
-                        )
-                    )
+            onAddSelections = { picks, pctOverride ->
+                picks.forEach { opt ->
+                    if (opt.keyLower !in draftLines.map { it.materialName.trim().lowercase() }) {
+                        appendUnifiedOption(opt, pctOverride)
+                    }
                 }
                 showPickExistingDialog = false
             }
@@ -1449,59 +1726,71 @@ fun BomFormulaBuilderCard(
 
 @Composable
 private fun BomExistingMaterialPickerDialog(
-    materials: List<RawMaterialEntity>,
+    unifiedPool: List<BomUnifiedMaterialOption>,
     alreadyAddedNames: Set<String>,
     onDismiss: () -> Unit,
-    onPickMaterial: (RawMaterialEntity, Double) -> Unit,
-    onPickCatalogSpec: (PlantMaterialSpec, Double) -> Unit
+    onAddSelections: (List<BomUnifiedMaterialOption>, Double?) -> Unit
 ) {
-    var sourceTab by remember { mutableIntStateOf(0) } // 0 = Inventory, 1 = Macro & Micro Catalog
+    var sourceTab by remember { mutableIntStateOf(0) } // 0 = All Unified, 1 = Inventory (Added/Edited), 2 = Catalog
     var sectorFilter by remember { mutableStateOf<MaterialSector?>(null) }
     var search by remember { mutableStateOf("") }
     var pctText by remember { mutableStateOf("") }
+    val selectedKeys = remember { mutableStateMapOf<String, Boolean>() }
 
-    val existingLower = remember(materials) {
-        materials.associateBy { it.name.trim().lowercase() }
-    }
-
-    val filteredInventory = remember(materials, search, sectorFilter) {
-        materials.filter { mat ->
-            val matchesSector = sectorFilter == null || PlantMaterialCatalog.inferSector(mat) == sectorFilter
+    val visibleOptions = remember(unifiedPool, sourceTab, sectorFilter, search) {
+        unifiedPool.filter { opt ->
+            val matchesSource = when (sourceTab) {
+                1 -> opt.isInInventory
+                2 -> opt.catalogSpec != null
+                else -> true
+            }
+            val matchesSector = sectorFilter == null || opt.sector == sectorFilter
             val matchesQuery = search.isBlank() ||
-                mat.name.contains(search, ignoreCase = true) ||
-                mat.category.contains(search, ignoreCase = true)
-            matchesSector && matchesQuery
+                opt.name.contains(search, ignoreCase = true) ||
+                opt.category.label.contains(search, ignoreCase = true) ||
+                opt.movementTag.label.contains(search, ignoreCase = true) ||
+                opt.bomCode.contains(search, ignoreCase = true)
+            matchesSource && matchesSector && matchesQuery
         }
     }
-
-    val filteredCatalog = remember(search, sectorFilter) {
-        PlantMaterialCatalog.allSpecs.filter { spec ->
-            val matchesSector = sectorFilter == null || spec.sector == sectorFilter
-            val matchesQuery = search.isBlank() ||
-                spec.name.contains(search, ignoreCase = true) ||
-                spec.movementTag.label.contains(search, ignoreCase = true)
-            matchesSector && matchesQuery
-        }
-    }
+    val addableVisible = visibleOptions.filter { it.keyLower !in alreadyAddedNames }
+    val pickedOptions = unifiedPool.filter { selectedKeys[it.keyLower] == true && it.keyLower !in alreadyAddedNames }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Pick Material for BOM") },
+        properties = DialogProperties(dismissOnClickOutside = false),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Add Materials to BOM")
+                Text(
+                    text = "Includes all added, edited & catalog materials",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     FilterChip(
                         selected = sourceTab == 0,
                         onClick = { sourceTab = 0 },
-                        label = { Text("Inventory (${materials.size})") }
+                        label = { Text("All (${unifiedPool.size})") }
                     )
                     FilterChip(
                         selected = sourceTab == 1,
                         onClick = { sourceTab = 1 },
-                        label = { Text("Catalog (${PlantMaterialCatalog.allSpecs.size})") }
+                        label = { Text("In Stock / Edited (${unifiedPool.count { it.isInInventory }})") }
+                    )
+                    FilterChip(
+                        selected = sourceTab == 2,
+                        onClick = { sourceTab = 2 },
+                        label = { Text("Catalog (${unifiedPool.count { it.catalogSpec != null }})") }
                     )
                 }
                 Row(
@@ -1513,7 +1802,7 @@ private fun BomExistingMaterialPickerDialog(
                     FilterChip(
                         selected = sectorFilter == null,
                         onClick = { sectorFilter = null },
-                        label = { Text("All") }
+                        label = { Text("All Sectors") }
                     )
                     MaterialSector.entries.forEach { sec ->
                         FilterChip(
@@ -1526,7 +1815,7 @@ private fun BomExistingMaterialPickerDialog(
                 OutlinedTextField(
                     value = pctText,
                     onValueChange = { pctText = it },
-                    label = { Text("Inclusion % (leave blank for default)") },
+                    label = { Text("Override Inclusion % (blank = default)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth()
@@ -1535,127 +1824,128 @@ private fun BomExistingMaterialPickerDialog(
                     value = search,
                     onValueChange = { search = it },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    placeholder = { Text("Filter Macro or Micro ingredients...") },
+                    placeholder = { Text("Search all added, edited, or catalog materials...") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (addableVisible.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val pctOverride = pctText.toDoubleOrNull()?.coerceIn(0.1, 100.0)
+                                onAddSelections(addableVisible, pctOverride)
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("bom_picker_add_all_visible")
+                        ) {
+                            Icon(Icons.Filled.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Add All (${addableVisible.size})", maxLines = 1)
+                        }
+                    }
+                }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 260.dp),
+                        .heightIn(max = 250.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (sourceTab == 0) {
-                        items(filteredInventory, key = { it.id.ifBlank { it.name } }) { mat ->
-                            val isUsed = mat.name.trim().lowercase() in alreadyAddedNames
-                            val tag = PlantMaterialCatalog.inferMovementTag(mat)
-                            val (tagBg, tagFg) = movementTagBadgeColors(tag)
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        val pct = (pctText.toDoubleOrNull() ?: mat.usageSharePct).coerceIn(0.1, 100.0)
-                                        onPickMaterial(mat, pct)
-                                    }
-                                    .minimumInteractiveComponentSize()
+                    items(visibleOptions, key = { it.keyLower }) { opt ->
+                        val isUsed = opt.keyLower in alreadyAddedNames
+                        val isChecked = selectedKeys[opt.keyLower] == true
+                        val (tagBg, tagFg) = movementTagBadgeColors(opt.movementTag)
+                        Surface(
+                            color = if (isChecked) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = if (isChecked) {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                            } else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isUsed) {
+                                    selectedKeys[opt.keyLower] = !isChecked
+                                }
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                Checkbox(
+                                    checked = isUsed || isChecked,
+                                    enabled = !isUsed,
+                                    onCheckedChange = { checked ->
+                                        selectedKeys[opt.keyLower] = checked
+                                    }
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Surface(color = tagBg, shape = RoundedCornerShape(4.dp)) {
                                             Text(
-                                                text = tag.label,
+                                                text = opt.movementTag.label,
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                                 color = tagFg,
                                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                             )
                                         }
-                                        Text(
-                                            text = mat.name,
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "${mat.category} • ${OperationsCalculator.formatKg(mat.currentStockKg)} kg on hand",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (isUsed) {
-                                        Text(
-                                            text = "In BOM",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = GrainAmberBright
-                                        )
-                                    } else {
-                                        Icon(Icons.Filled.Add, contentDescription = "Add ${mat.name}", tint = MaterialTheme.colorScheme.primary)
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        items(filteredCatalog, key = { it.idHint }) { spec ->
-                            val isUsed = spec.name.trim().lowercase() in alreadyAddedNames
-                            val existingMatch = existingLower[spec.name.trim().lowercase()]
-                            val (tagBg, tagFg) = movementTagBadgeColors(spec.movementTag)
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        val pct = (pctText.toDoubleOrNull() ?: spec.defaultInclusionPct).coerceIn(0.1, 100.0)
-                                        onPickCatalogSpec(spec, pct)
-                                    }
-                                    .minimumInteractiveComponentSize()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Surface(color = tagBg, shape = RoundedCornerShape(4.dp)) {
-                                                Text(
-                                                    text = spec.movementTag.label,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = tagFg,
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                )
-                                            }
-                                            if (existingMatch != null) {
-                                                Text(
-                                                    text = "In Stock",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = StatusHealthyTextDark
-                                                )
-                                            }
+                                        if (opt.isInInventory) {
+                                            Text(
+                                                text = "In Stock",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = StatusHealthyTextDark
+                                            )
                                         }
-                                        Text(
-                                            text = spec.name,
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "${spec.bomCode} • Default ${String.format("%.1f%%", spec.defaultInclusionPct)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
                                     }
-                                    if (isUsed) {
-                                        Text(
-                                            text = "In BOM",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = GrainAmberBright
+                                    Text(
+                                        text = opt.name,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (opt.isInInventory) {
+                                            "${opt.category.label} • ${OperationsCalculator.formatKg(opt.onHandKg)} kg on hand • ${String.format("%.1f%%", opt.defaultPct)}"
+                                        } else {
+                                            "${opt.bomCode} • ${opt.category.label} • Est ${OperationsCalculator.formatKg(opt.onHandKg)} kg • ${String.format("%.1f%%", opt.defaultPct)}"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isUsed) {
+                                    Text(
+                                        text = "In BOM",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = GrainAmberBright
+                                    )
+                                } else {
+                                    IconButton(
+                                        onClick = {
+                                            val pctOverride = pctText.toDoubleOrNull()?.coerceIn(0.1, 100.0)
+                                            onAddSelections(listOf(opt), pctOverride)
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Add,
+                                            contentDescription = "Quick add ${opt.name}",
+                                            tint = MaterialTheme.colorScheme.primary
                                         )
-                                    } else {
-                                        Icon(Icons.Filled.Add, contentDescription = "Add ${spec.name}", tint = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                             }
@@ -1664,7 +1954,19 @@ private fun BomExistingMaterialPickerDialog(
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            if (pickedOptions.isNotEmpty()) {
+                Button(
+                    onClick = {
+                        val pctOverride = pctText.toDoubleOrNull()?.coerceIn(0.1, 100.0)
+                        onAddSelections(pickedOptions, pctOverride)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestEmerald, contentColor = Color.White)
+                ) {
+                    Text("Add Selected (${pickedOptions.size})")
+                }
+            }
+        },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Close") }
         }
@@ -1698,6 +2000,7 @@ private fun BomInlineNewMaterialDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text("New Material + BOM Line") },
         text = {
             Column(

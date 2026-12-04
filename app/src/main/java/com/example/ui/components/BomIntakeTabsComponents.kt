@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -64,6 +65,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.OperationsCalculator
 import com.example.model.BomIngredientLine
 import com.example.model.FeedBomEntity
@@ -180,6 +182,47 @@ fun CategoryBomIntakeTab(
         existingMaterials.associateBy { it.name.trim().lowercase() }
     }
 
+    LaunchedEffect(existingMaterials) {
+        val currentLower = rows.map { it.name.trim().lowercase() }.toSet()
+        existingMaterials.forEach { mat ->
+            val clean = mat.name.trim()
+            val key = clean.lowercase()
+            if (clean.isBlank()) return@forEach
+            val inferredSector = PlantMaterialCatalog.inferSector(mat)
+            val inferredTag = PlantMaterialCatalog.inferMovementTag(mat)
+            val cat = RawMaterialCategory.fromRaw(mat.category)
+            if (key !in currentLower) {
+                rows.add(
+                    0,
+                    SectorBomRowUi(
+                        key = nextKey++,
+                        name = clean,
+                        sector = inferredSector,
+                        movementTag = inferredTag,
+                        bomCode = rawMaterialBomCode(cat),
+                        category = cat,
+                        selected = false,
+                        inclusionPctText = String.format("%.1f", mat.usageSharePct.coerceIn(0.1, 100.0)),
+                        stockKgText = mat.currentStockKg.toInt().coerceAtLeast(0).toString(),
+                        reorderKgText = mat.reorderThresholdKg.toInt().coerceAtLeast(0).toString(),
+                        leadDaysText = mat.leadTimeDays.coerceIn(1L, 60L).toString(),
+                        supplierName = mat.supplierName,
+                        isCustom = true
+                    )
+                )
+            } else {
+                val idx = rows.indexOfFirst { it.name.trim().lowercase() == key }
+                if (idx >= 0) {
+                    val old = rows[idx]
+                    rows[idx] = old.copy(
+                        category = cat,
+                        supplierName = mat.supplierName.ifBlank { old.supplierName }
+                    )
+                }
+            }
+        }
+    }
+
     val sectorRows = rows.filter { row ->
         val matchesSector = row.sector == activeSector
         val matchesSubTag = activeSector != MaterialSector.MICRO_NON_MOVING ||
@@ -197,11 +240,13 @@ fun CategoryBomIntakeTab(
     }
     val selectedRows = rows.filter { it.selected }
     val selectedNewRows = selectedRows.filter { it.name.trim().lowercase() !in existingByNameLower }
+    val selectedExistingStockKg = selectedRows.sumOf { existingByNameLower[it.name.trim().lowercase()]?.currentStockKg ?: 0.0 }
     val totalSelectedPct = selectedRows.sumOf { it.inclusionPctText.toDoubleOrNull() ?: 0.0 }
     val totalSelectedBatchKg = selectedRows.sumOf {
         ((it.inclusionPctText.toDoubleOrNull() ?: 0.0) / 100.0) * batchBaseKg
     }
     val totalNewStockKg = selectedNewRows.sumOf { it.stockKgText.toDoubleOrNull() ?: 0.0 }
+    val totalCombinedStockValueKg = selectedExistingStockKg + totalNewStockKg
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(
@@ -638,7 +683,7 @@ fun CategoryBomIntakeTab(
                                 )
                             }
                             Text(
-                                text = "New intake stock to add: ${OperationsCalculator.formatKg(totalNewStockKg)} kg across checked items",
+                                text = "Total Material Amount: ${OperationsCalculator.formatKg(totalCombinedStockValueKg)} kg (On hand ${OperationsCalculator.formatKg(selectedExistingStockKg)} kg + New ${OperationsCalculator.formatKg(totalNewStockKg)} kg)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -901,6 +946,7 @@ private fun AddCustomSectorBomRowDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text("Custom ${sector.shortLabel} Material") },
         text = {
             Column(

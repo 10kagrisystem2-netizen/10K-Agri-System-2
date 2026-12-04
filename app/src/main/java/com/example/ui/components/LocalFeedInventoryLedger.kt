@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.FeedInventoryLevelEntity
 import com.example.data.local.FeedMeasurementUnit
 import com.example.domain.OperationsCalculator
@@ -587,6 +588,7 @@ private fun RoomFeedInventoryEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = {
             Text(
                 text = if (existing == null) "Track Feed Product (Room)" else "Edit Tracked Feed Product",

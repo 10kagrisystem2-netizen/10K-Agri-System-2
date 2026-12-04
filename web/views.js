@@ -22,7 +22,7 @@ import {
   resolvedDispatchStatus,
   resolveRole,
   todayIsoDate
-} from "./operations.js?v=20261128f";
+} from "./operations.js?v=20261203a";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -407,7 +407,13 @@ export function renderInventoryTab(state, summaries, activeRole) {
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <input id="tab-search" class="search-input" placeholder="Filter product or plant..." value="${escapeHtml(state.searchText)}" />
           <button type="button" id="inv-open-snapshot-btn" class="btn btn-sm">Snapshot</button>
-          ${activeRole.canWriteOperations ? `<button id="add-sku-btn" class="btn btn-primary btn-sm">+ Add SKU</button>` : ""}
+          ${
+            activeRole.canWriteOperations
+              ? `<button id="add-sku-btn" class="btn btn-primary btn-sm">+ Add SKU</button>
+                 <button id="add-multi-sku-btn" type="button" class="btn btn-sm">+ Add Multiple SKUs</button>
+                 <button id="import-sku-csv-btn" type="button" class="btn btn-sm">Import CSV</button>`
+              : ""
+          }
           <button id="export-csv-btn" class="btn btn-sm">Export CSV</button>
         </div>
       </div>

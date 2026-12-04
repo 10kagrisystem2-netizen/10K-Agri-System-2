@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.ExportFileFormat
 import com.example.domain.OperationsCalculator
 import com.example.domain.ReportExporter
@@ -76,6 +77,7 @@ fun ReportDatePickerModal(
 
     DatePickerDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         confirmButton = {
             TextButton(
                 onClick = {
@@ -408,6 +410,7 @@ fun DownloadAlsoPdfXlsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         icon = {
             Icon(
                 imageVector = Icons.Filled.Download,

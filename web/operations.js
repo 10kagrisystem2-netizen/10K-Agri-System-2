@@ -1787,7 +1787,7 @@ export function buildRawMaterialUpdatePayload(input, serverTimestampValue) {
 export function buildBomCreatePayload(uid, input, serverTimestampValue) {
   const lines = (Array.isArray(input.lines) ? input.lines : [])
     .filter((l) => String(l.materialName || "").trim())
-    .slice(0, 40)
+    .slice(0, 200)
     .map((l) => ({
       materialId: String(l.materialId || "").trim().slice(0, 128),
       materialName: String(l.materialName || "").trim().slice(0, 120),
@@ -1996,6 +1996,330 @@ export function parseBulkBatchRows(rawText, defaultSection = PLANT_SECTIONS[0]) 
     results.push({ date, section, productName, bagsProduced, bagWeightKg, actualRecoveredKg, remarks });
   }
   return results;
+}
+
+export function resolvePlantSectionInput(value, fallback = PLANT_SECTIONS[0]) {
+  const clean = String(value || "").trim().toUpperCase();
+  if (!clean) return PLANT_SECTIONS.includes(fallback) ? fallback : PLANT_SECTIONS[0];
+  const exact = PLANT_SECTIONS.find((s) => s === clean);
+  if (exact) return exact;
+  if (clean.includes("SAN ROQUE") || clean === "SR") return "SAN ROQUE";
+  if (clean.includes("PANDACAQUI") || clean === "PANDA") return "PANDACAQUI";
+  if (clean.includes("LA UNION") || clean.includes("QUAIL") || clean === "LU") return "LA UNION QUAIL FEEDS";
+  if (clean.includes("SELECTA") || clean === "SEL") return "SELECTA";
+  return PLANT_SECTIONS.includes(fallback) ? fallback : PLANT_SECTIONS[0];
+}
+
+function isRecognizedPlantSection(value) {
+  const clean = String(value || "").trim().toUpperCase();
+  if (!clean) return false;
+  return (
+    PLANT_SECTIONS.includes(clean) ||
+    clean.includes("SAN ROQUE") ||
+    clean.includes("PANDACAQUI") ||
+    clean.includes("LA UNION") ||
+    clean.includes("QUAIL") ||
+    clean.includes("SELECTA")
+  );
+}
+
+function splitCsvRow(line, delimiter = ",") {
+  const cells = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      cells.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+export function parseCsvTable(rawText) {
+  const cleaned = String(rawText || "").replace(/^\uFEFF/, "");
+  const lines = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i];
+    if (ch === '"') {
+      if (inQuotes && cleaned[i + 1] === '"') {
+        current += '""';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+        current += ch;
+      }
+    } else if ((ch === "\n" || ch === "\r") && !inQuotes) {
+      if (ch === "\r" && cleaned[i + 1] === "\n") i += 1;
+      if (current.trim().length > 0) lines.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim().length > 0) lines.push(current);
+  if (!lines.length) return [];
+
+  const first = lines[0];
+  const delimiter =
+    first.includes("\t")
+      ? "\t"
+      : !first.includes(",") && first.includes(";")
+      ? ";"
+      : ",";
+
+  return lines.map((line) => splitCsvRow(line, delimiter));
+}
+
+function parseFiniteNumCell(val) {
+  const str = String(val ?? "").replace(/,/g, "").replace(/%$/, "").trim();
+  if (!str) return null;
+  const num = Number(str);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function findMatchingExistingSku(existingSkus = [], productName = "", section = "") {
+  const nameLower = String(productName || "").trim().toLowerCase();
+  if (!nameLower) return null;
+  const secUpper = String(section || "").trim().toUpperCase();
+  if (secUpper) {
+    const exactBoth = existingSkus.find(
+      (s) =>
+        String(s?.productName || "").trim().toLowerCase() === nameLower &&
+        String(s?.section || "").trim().toUpperCase() === secUpper
+    );
+    if (exactBoth) return exactBoth;
+  }
+  return existingSkus.find(
+    (s) => String(s?.productName || "").trim().toLowerCase() === nameLower
+  ) || null;
+}
+
+function normalizeCsvHeader(cell) {
+  return String(cell || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+export function parseBulkSkuCsv(rawText, options = {}) {
+  const {
+    defaultSection = PLANT_SECTIONS[0],
+    defaultBagWeightKg = 25,
+    defaultSafetyBufferPct = 15,
+    defaultTargetRecoveryPct = 99.5,
+    defaultRemarks = "MIXING/CONVEYOR",
+    existingSkus = []
+  } = options;
+
+  const fallbackSection = PLANT_SECTIONS.includes(defaultSection) ? defaultSection : PLANT_SECTIONS[0];
+  const fallbackBagWt = Math.max(0.1, Number(defaultBagWeightKg || 25) || 25);
+  const fallbackBuffer = Math.min(200, Math.max(0, Number(defaultSafetyBufferPct ?? 15)));
+  const fallbackRecovery = Math.min(120, Math.max(1, Number(defaultTargetRecoveryPct ?? 99.5)));
+  const fallbackRemarks = String(defaultRemarks || "MIXING/CONVEYOR").trim().slice(0, 120) || "MIXING/CONVEYOR";
+
+  const table = parseCsvTable(rawText);
+  if (!table.length) {
+    return { rows: [], errors: [], duplicateCount: 0 };
+  }
+
+  const firstNormalized = table[0].map(normalizeCsvHeader);
+  const headerIndex = {
+    productName: firstNormalized.findIndex((h) =>
+      ["product", "product name", "productname", "sku", "sku name", "feed product", "feed name", "item", "name"].includes(h)
+    ),
+    section: firstNormalized.findIndex((h) =>
+      ["section", "plant", "plant section", "warehouse", "branch"].includes(h)
+    ),
+    bagWeightKg: firstNormalized.findIndex((h) =>
+      ["bag weight", "bag weight kg", "bag kg", "bagwt", "standardbagweightkg", "kg bag", "weight per bag", "bag size"].includes(h)
+    ),
+    openingStockKg: firstNormalized.findIndex((h) =>
+      ["opening stock", "opening stock kg", "openingstockkg", "opening kg", "initial stock", "initial stock kg", "stock kg", "available kg"].includes(h)
+    ),
+    openingBags: firstNormalized.findIndex((h) =>
+      ["opening bags", "available bags", "bags", "initial bags", "stock bags"].includes(h)
+    ),
+    safetyBufferPct: firstNormalized.findIndex((h) =>
+      ["safety buffer", "safety buffer pct", "safetybufferpct", "buffer", "buffer pct", "safety"].includes(h)
+    ),
+    targetRecoveryPct: firstNormalized.findIndex((h) =>
+      ["target recovery", "target recovery pct", "targetrecoverypct", "recovery", "recovery pct"].includes(h)
+    ),
+    defaultRemarks: firstNormalized.findIndex((h) =>
+      ["remarks", "default remarks", "defaultremarks", "line remarks", "line", "notes"].includes(h)
+    )
+  };
+
+  const hasHeader =
+    headerIndex.productName >= 0 ||
+    (headerIndex.section >= 0 && (headerIndex.bagWeightKg >= 0 || headerIndex.openingStockKg >= 0 || headerIndex.openingBags >= 0));
+
+  const startIdx = hasHeader ? 1 : 0;
+  const rows = [];
+  const errors = [];
+  const seenKeys = new Set();
+  let duplicateCount = 0;
+
+  for (let i = startIdx; i < table.length; i += 1) {
+    const lineNumber = i + 1;
+    const cells = table[i];
+    if (!cells.some((c) => String(c || "").trim())) continue;
+
+    let rawName = "";
+    let rawSection = "";
+    let rawBagWt = null;
+    let rawOpeningKg = null;
+    let rawOpeningBags = null;
+    let rawBuffer = null;
+    let rawRecovery = null;
+    let rawRemarks = "";
+
+    if (hasHeader) {
+      rawName = headerIndex.productName >= 0 ? cells[headerIndex.productName] : cells[0];
+      rawSection = headerIndex.section >= 0 ? cells[headerIndex.section] : "";
+      rawBagWt = headerIndex.bagWeightKg >= 0 ? parseFiniteNumCell(cells[headerIndex.bagWeightKg]) : null;
+      rawOpeningKg = headerIndex.openingStockKg >= 0 ? parseFiniteNumCell(cells[headerIndex.openingStockKg]) : null;
+      rawOpeningBags = headerIndex.openingBags >= 0 ? parseFiniteNumCell(cells[headerIndex.openingBags]) : null;
+      rawBuffer = headerIndex.safetyBufferPct >= 0 ? parseFiniteNumCell(cells[headerIndex.safetyBufferPct]) : null;
+      rawRecovery = headerIndex.targetRecoveryPct >= 0 ? parseFiniteNumCell(cells[headerIndex.targetRecoveryPct]) : null;
+      rawRemarks = headerIndex.defaultRemarks >= 0 ? String(cells[headerIndex.defaultRemarks] || "") : "";
+    } else {
+      rawName = cells[0] || "";
+      let col = 1;
+      if (cells[col] !== undefined && isRecognizedPlantSection(cells[col])) {
+        rawSection = cells[col];
+        col += 1;
+      }
+      if (cells[col] !== undefined) {
+        const parsedWt = parseFiniteNumCell(cells[col]);
+        if (parsedWt !== null) {
+          rawBagWt = parsedWt;
+          col += 1;
+        }
+      }
+      if (cells[col] !== undefined) {
+        const parsedStock = parseFiniteNumCell(cells[col]);
+        if (parsedStock !== null) {
+          rawOpeningKg = parsedStock;
+          col += 1;
+        }
+      }
+      if (cells[col] !== undefined) {
+        const parsedBuffer = parseFiniteNumCell(cells[col]);
+        if (parsedBuffer !== null) {
+          rawBuffer = parsedBuffer;
+          col += 1;
+        }
+      }
+      if (cells[col] !== undefined) {
+        const parsedRec = parseFiniteNumCell(cells[col]);
+        if (parsedRec !== null) {
+          rawRecovery = parsedRec;
+          col += 1;
+        }
+      }
+      if (cells[col] !== undefined) {
+        rawRemarks = String(cells[col] || "");
+      }
+    }
+
+    const productName = String(rawName || "").trim().slice(0, 120);
+    if (!productName) {
+      errors.push(`Line ${lineNumber}: Missing Product Name.`);
+      continue;
+    }
+
+    const section = rawSection
+      ? resolvePlantSectionInput(rawSection, fallbackSection)
+      : fallbackSection;
+
+    const standardBagWeightKg = rawBagWt !== null ? rawBagWt : fallbackBagWt;
+    if (!Number.isFinite(standardBagWeightKg) || standardBagWeightKg <= 0 || standardBagWeightKg > 2000) {
+      errors.push(`Line ${lineNumber} (${productName}): Bag Weight must be between 0.1 and 2000 kg.`);
+      continue;
+    }
+
+    let openingStockKg = rawOpeningKg;
+    if (openingStockKg === null && rawOpeningBags !== null) {
+      openingStockKg = Number((rawOpeningBags * standardBagWeightKg).toFixed(2));
+    }
+    if (openingStockKg === null) openingStockKg = 0;
+    if (!Number.isFinite(openingStockKg) || openingStockKg < 0 || openingStockKg > 10000000) {
+      errors.push(`Line ${lineNumber} (${productName}): Opening Stock must be between 0 and 10,000,000 kg.`);
+      continue;
+    }
+
+    const safetyBufferPct = rawBuffer !== null ? rawBuffer : fallbackBuffer;
+    if (!Number.isFinite(safetyBufferPct) || safetyBufferPct < 0 || safetyBufferPct > 200) {
+      errors.push(`Line ${lineNumber} (${productName}): Safety Buffer % must be between 0 and 200.`);
+      continue;
+    }
+
+    const targetRecoveryPct = rawRecovery !== null ? rawRecovery : fallbackRecovery;
+    if (!Number.isFinite(targetRecoveryPct) || targetRecoveryPct <= 0 || targetRecoveryPct > 120) {
+      errors.push(`Line ${lineNumber} (${productName}): Target Recovery % must be between 1 and 120.`);
+      continue;
+    }
+
+    const dedupeKey = `${productName.toLowerCase()}__${section}`;
+    if (seenKeys.has(dedupeKey)) {
+      duplicateCount += 1;
+      errors.push(`Line ${lineNumber} (${productName} • ${section}): Duplicate entry inside CSV skipped.`);
+      continue;
+    }
+    seenKeys.add(dedupeKey);
+
+    const existingMatch = findMatchingExistingSku(existingSkus, productName, section);
+    if (existingMatch) duplicateCount += 1;
+
+    rows.push({
+      lineNumber,
+      productName,
+      section,
+      standardBagWeightKg: Number(standardBagWeightKg.toFixed(2)),
+      openingStockKg: Number(openingStockKg.toFixed(2)),
+      safetyBufferPct: Number(safetyBufferPct.toFixed(2)),
+      targetRecoveryPct: Number(targetRecoveryPct.toFixed(2)),
+      defaultRemarks: String(rawRemarks || "").trim().slice(0, 120) || fallbackRemarks,
+      existingMatch
+    });
+  }
+
+  return { rows, errors, duplicateCount };
+}
+
+export function buildSkuImportCsvTemplate() {
+  return buildCsvReport(
+    [
+      "Product Name",
+      "Section",
+      "Bag Weight (kg)",
+      "Opening Stock (kg)",
+      "Safety Buffer (%)",
+      "Target Recovery (%)",
+      "Default Remarks"
+    ],
+    [
+      ["10K HOG STARTER PELLET", "SAN ROQUE", "25", "1500", "15", "99.5", "PELLETING"],
+      ["10K BROILER GROWER CRUMBLE", "PANDACAQUI", "25", "2000", "15", "99.5", "CRUMBLER"],
+      ["10K QUAIL LAYER MASH", "LA UNION QUAIL FEEDS", "50", "1000", "15", "99.0", "MIXING/CONVEYOR"]
+    ]
+  );
 }
 
 function escapeCsvCell(value) {

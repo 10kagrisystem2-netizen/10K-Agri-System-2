@@ -105,12 +105,12 @@ import {
   resolveWorkspaceSelection,
   resolvedDispatchStatus,
   todayIsoDate
-} from "./operations.js?v=20261128f";
+} from "./operations.js?v=20261203a";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261128f";
+} from "./snapshot.js?v=20261203a";
 import {
   escapeHtml,
   formatNum,
@@ -129,7 +129,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261128f";
+} from "./views.js?v=20261203a";
 import {
   closeModal,
   openAdjustRawModal,
@@ -142,8 +142,10 @@ import {
   openDispatchModal,
   openEmailShareModal,
   openFlagReprocessModal,
+  openImportSkuCsvModal,
   openInviteMemberModal,
   openMessengerShareModal,
+  openMultiSkuModal,
   openOrderModal,
   openRawMaterialModal,
   openReprocessModal,
@@ -151,7 +153,7 @@ import {
   openScheduleModal,
   openSelectiveResetModal,
   openSkuModal
-} from "./modals.js?v=20261128f";
+} from "./modals.js?v=20261203a";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -2005,6 +2007,61 @@ const modalActions = {
     }
   },
 
+  downloadTextFile(filename, content, mimeType = "text/csv;charset=utf-8;") {
+    downloadFile(filename, content, mimeType);
+  },
+
+  async saveBulkSkus(rows = [], { duplicateMode = "skip", sourceLabel = "Bulk Added SKUs" } = {}) {
+    const ownerId = state.activeWorkspaceOwnerId;
+    if (!ownerId) {
+      showToast("No active workspace selected.");
+      return;
+    }
+    try {
+      const ops = [];
+      let createdCount = 0;
+      let updatedCount = 0;
+      for (const row of rows) {
+        if (!row || !String(row.productName || "").trim()) continue;
+        if (row.existingMatch?.id) {
+          if (duplicateMode !== "update") continue;
+          ops.push({
+            type: "update",
+            ref: doc(db, "users", ownerId, "skus", row.existingMatch.id),
+            data: buildSkuUpdatePayload(row, serverTimestamp())
+          });
+          updatedCount += 1;
+        } else {
+          ops.push({
+            type: "set",
+            ref: doc(db, "users", ownerId, "skus", makeDocId("sku")),
+            data: buildSkuCreatePayload(ownerId, row, serverTimestamp())
+          });
+          createdCount += 1;
+        }
+      }
+      if (!ops.length) {
+        showToast("No new or updatable SKUs to save.");
+        return;
+      }
+      await commitOperationsInChunks(ops);
+      closeModal();
+      const parts = [];
+      if (createdCount > 0) parts.push(`${createdCount} added`);
+      if (updatedCount > 0) parts.push(`${updatedCount} updated`);
+      const summaryMsg = parts.join(", ");
+      showToast(`Finished Goods SKUs saved (${summaryMsg}).`);
+      logBreadcrumb({
+        category: "Inventory",
+        action: sourceLabel,
+        details: `${ops.length} SKUs (${summaryMsg})`,
+        severity: "Success"
+      });
+    } catch (err) {
+      showToast(err?.message || "Failed to save bulk SKUs.");
+    }
+  },
+
   async saveOrder(existingOrder, input) {
     const ownerId = state.activeWorkspaceOwnerId;
     try {
@@ -2992,6 +3049,12 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
 
   const addSkuBtn = document.getElementById("add-sku-btn");
   if (addSkuBtn) addSkuBtn.onclick = () => openSkuModal(state, null, modalActions);
+
+  const addMultiSkuBtn = document.getElementById("add-multi-sku-btn");
+  if (addMultiSkuBtn) addMultiSkuBtn.onclick = () => openMultiSkuModal(state, modalActions);
+
+  const importSkuCsvBtn = document.getElementById("import-sku-csv-btn");
+  if (importSkuCsvBtn) importSkuCsvBtn.onclick = () => openImportSkuCsvModal(state, modalActions);
 
   const invSec = document.getElementById("inv-section-filter");
   if (invSec) invSec.onchange = () => { setActivePlantFilter(invSec.value); render(); };

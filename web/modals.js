@@ -1,4 +1,5 @@
 import {
+  FEED_MATERIAL_CATALOG,
   LINE_REMARKS_OPTIONS,
   PLANT_SECTIONS,
   RAW_CATEGORIES,
@@ -7,14 +8,20 @@ import {
   SCHEDULE_PRIORITIES,
   buildGmailWebComposeUrl,
   buildMailtoUrl,
+  buildSkuImportCsvTemplate,
+  findMatchingExistingSku,
+  formatKg,
+  inferMaterialSector,
+  inferMovementTag,
+  parseBulkSkuCsv,
   todayIsoDate
-} from "./operations.js?v=20261128f";
+} from "./operations.js?v=20261203a";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261128f";
+} from "./snapshot.js?v=20261203a";
 
 export function escapeAttr(value) {
   return String(value ?? "")
@@ -46,9 +53,7 @@ export function openModal(title, bodyHtml, onMount) {
   `;
   root.classList.remove("hidden");
   document.getElementById("modal-close-btn").onclick = closeModal;
-  root.onclick = (e) => {
-    if (e.target === root) closeModal();
-  };
+  root.onclick = null;
   if (onMount) onMount(root);
 }
 
@@ -311,6 +316,495 @@ export function openSkuModal(state, existingSku, actions) {
           safetyBufferPct: form.safetyBufferPct.value,
           targetRecoveryPct: form.targetRecoveryPct.value,
           defaultRemarks: form.defaultRemarks.value
+        });
+      };
+    }
+  );
+}
+
+export function openMultiSkuModal(state, actions) {
+  const defaultSection =
+    state.sectionFilter && PLANT_SECTIONS.includes(state.sectionFilter)
+      ? state.sectionFilter
+      : PLANT_SECTIONS[0];
+
+  const makeBlankRow = (overrides = {}) => ({
+    productName: "",
+    section: overrides.section || defaultSection,
+    standardBagWeightKg: overrides.standardBagWeightKg ?? 25,
+    openingStockKg: overrides.openingStockKg ?? 0,
+    safetyBufferPct: overrides.safetyBufferPct ?? 15,
+    targetRecoveryPct: overrides.targetRecoveryPct ?? 99.5,
+    defaultRemarks: overrides.defaultRemarks || "MIXING/CONVEYOR"
+  });
+
+  const draftRows = [makeBlankRow(), makeBlankRow(), makeBlankRow()];
+  let duplicateMode = "skip";
+
+  openModal(
+    "Add Multiple Finished Goods SKUs",
+    `
+      <form id="multi-sku-form" class="form-grid">
+        <div class="sku-bulk-toolbar">
+          <div class="sim-group">
+            <label for="multi-sku-default-section">Default Plant:</label>
+            <select id="multi-sku-default-section">
+              ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === defaultSection ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="sim-group">
+            <label for="multi-sku-default-bagwt">Default Bag (kg):</label>
+            <input id="multi-sku-default-bagwt" type="number" step="0.1" min="0.1" max="2000" value="25" style="width:74px;" />
+          </div>
+          <div class="sim-group">
+            <label for="multi-sku-dup-mode">Existing SKU:</label>
+            <select id="multi-sku-dup-mode">
+              <option value="skip" selected>Skip Existing</option>
+              <option value="update">Update Existing</option>
+            </select>
+          </div>
+          <div class="bom-toolbar-actions">
+            <button type="button" id="multi-sku-apply-defaults-btn" class="btn btn-sm">Apply Defaults to All</button>
+            <button type="button" id="multi-sku-add-row-btn" class="btn btn-sm">+ Add Row</button>
+            <button type="button" id="multi-sku-add-5-btn" class="btn btn-sm">+ 5 Rows</button>
+            <button type="button" id="multi-sku-switch-csv-btn" class="btn btn-sm">Import CSV Instead</button>
+          </div>
+        </div>
+
+        <div id="multi-sku-summary" class="bom-summary-indicator" style="margin-top:0;"></div>
+
+        <div class="table-wrap sku-bulk-table-wrap">
+          <table class="sku-bulk-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Product Name *</th>
+                <th>Plant Section</th>
+                <th>Bag kg</th>
+                <th>Opening kg</th>
+                <th>Buffer %</th>
+                <th>Rec %</th>
+                <th>Remarks</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="multi-sku-tbody"></tbody>
+          </table>
+        </div>
+        <datalist id="multi-sku-remarks-dl">${LINE_REMARKS_OPTIONS.map((r) => `<option value="${escapeAttr(r)}"></option>`).join("")}</datalist>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span style="font-size:12px; color:var(--muted);">Blank product name rows are ignored automatically.</span>
+          <div class="action-cell">
+            <button type="button" id="multi-sku-cancel-btn" class="btn btn-sm">Cancel</button>
+            <button type="submit" id="multi-sku-submit-btn" class="btn btn-primary">Save All SKUs (0)</button>
+          </div>
+        </div>
+      </form>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const form = root.querySelector("#multi-sku-form");
+      const tbody = root.querySelector("#multi-sku-tbody");
+      const summaryEl = root.querySelector("#multi-sku-summary");
+      const submitBtn = root.querySelector("#multi-sku-submit-btn");
+      const defSecEl = root.querySelector("#multi-sku-default-section");
+      const defBagEl = root.querySelector("#multi-sku-default-bagwt");
+      const dupModeEl = root.querySelector("#multi-sku-dup-mode");
+
+      const computeSummary = () => {
+        const seenBatch = new Set();
+        let readyNew = 0;
+        let readyUpdate = 0;
+        let skippedExisting = 0;
+        let batchDuplicates = 0;
+        let invalidRows = 0;
+        let totalOpeningKg = 0;
+        const actionableRows = [];
+
+        draftRows.forEach((row, idx) => {
+          const cleanName = String(row.productName || "").trim();
+          const statusEl = tbody.querySelector(`[data-multi-status="${idx}"]`);
+          if (!cleanName) {
+            if (statusEl) statusEl.innerHTML = "";
+            return;
+          }
+          const bagWt = Number(row.standardBagWeightKg);
+          const openingKg = Number(row.openingStockKg);
+          const bufferPct = Number(row.safetyBufferPct);
+          const recPct = Number(row.targetRecoveryPct);
+
+          const isValidNums =
+            Number.isFinite(bagWt) && bagWt > 0 && bagWt <= 2000 &&
+            Number.isFinite(openingKg) && openingKg >= 0 && openingKg <= 10000000 &&
+            Number.isFinite(bufferPct) && bufferPct >= 0 && bufferPct <= 200 &&
+            Number.isFinite(recPct) && recPct > 0 && recPct <= 120;
+
+          if (!isValidNums) {
+            invalidRows += 1;
+            if (statusEl) statusEl.innerHTML = `<span class="pill pill-critical" style="margin-top:4px;">Check numbers</span>`;
+            return;
+          }
+
+          const batchKey = `${cleanName.toLowerCase()}__${row.section}`;
+          if (seenBatch.has(batchKey)) {
+            batchDuplicates += 1;
+            if (statusEl) statusEl.innerHTML = `<span class="pill pill-warn" style="margin-top:4px;">Duplicate row</span>`;
+            return;
+          }
+          seenBatch.add(batchKey);
+
+          const existingMatch = findMatchingExistingSku(state.skus, cleanName, row.section);
+          if (existingMatch && duplicateMode === "skip") {
+            skippedExisting += 1;
+            if (statusEl) statusEl.innerHTML = `<span class="pill pill-neutral" style="margin-top:4px;">Exists (will skip)</span>`;
+            return;
+          }
+
+          if (existingMatch) {
+            readyUpdate += 1;
+            if (statusEl) statusEl.innerHTML = `<span class="pill pill-warn" style="margin-top:4px;">Will update existing</span>`;
+          } else {
+            readyNew += 1;
+            if (statusEl) statusEl.innerHTML = `<span class="pill pill-healthy" style="margin-top:4px;">Ready (New)</span>`;
+          }
+
+          totalOpeningKg += openingKg;
+          actionableRows.push({
+            productName: cleanName.slice(0, 120),
+            section: row.section,
+            standardBagWeightKg: bagWt,
+            openingStockKg: openingKg,
+            safetyBufferPct: bufferPct,
+            targetRecoveryPct: recPct,
+            defaultRemarks: String(row.defaultRemarks || "MIXING/CONVEYOR").trim().slice(0, 120) || "MIXING/CONVEYOR",
+            existingMatch
+          });
+        });
+
+        const totalActionable = actionableRows.length;
+        summaryEl.innerHTML = `
+          <div class="bom-ind-grid">
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Ready to Save</span>
+              <strong>${totalActionable} SKU${totalActionable === 1 ? "" : "s"}</strong>
+              <span class="bom-ind-sub">New ${readyNew}${readyUpdate > 0 ? ` • Update ${readyUpdate}` : ""}</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Total Opening Stock</span>
+              <strong>${escapeAttr(formatKg(totalOpeningKg))} kg</strong>
+              <span class="bom-ind-sub">${draftRows.length} draft row${draftRows.length === 1 ? "" : "s"} in table</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Validation</span>
+              <strong>${invalidRows === 0 && batchDuplicates === 0 ? "Clean" : `${invalidRows + batchDuplicates} issue(s)`}</strong>
+              <span class="bom-ind-sub">${skippedExisting > 0 ? `${skippedExisting} existing skipped` : "No skipped rows"}</span>
+            </div>
+          </div>
+        `;
+        submitBtn.textContent = `Save All SKUs (${totalActionable})`;
+        submitBtn.disabled = totalActionable === 0 || invalidRows > 0;
+        return actionableRows;
+      };
+
+      const renderRows = () => {
+        tbody.innerHTML = draftRows
+          .map(
+            (r, idx) => `
+              <tr>
+                <td style="font-weight:700; color:var(--muted); width:28px;">${idx + 1}</td>
+                <td style="min-width:190px;">
+                  <input type="text" data-multi-field="productName" data-idx="${idx}" value="${escapeAttr(r.productName)}" placeholder="e.g., 10K Hog Starter Pellet" />
+                  <div data-multi-status="${idx}"></div>
+                </td>
+                <td style="min-width:140px;">
+                  <select data-multi-field="section" data-idx="${idx}">
+                    ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === r.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+                  </select>
+                </td>
+                <td style="width:76px;"><input type="number" step="0.1" min="0.1" max="2000" data-multi-field="standardBagWeightKg" data-idx="${idx}" value="${escapeAttr(r.standardBagWeightKg)}" /></td>
+                <td style="width:94px;"><input type="number" step="0.1" min="0" max="10000000" data-multi-field="openingStockKg" data-idx="${idx}" value="${escapeAttr(r.openingStockKg)}" /></td>
+                <td style="width:72px;"><input type="number" step="1" min="0" max="200" data-multi-field="safetyBufferPct" data-idx="${idx}" value="${escapeAttr(r.safetyBufferPct)}" /></td>
+                <td style="width:72px;"><input type="number" step="0.1" min="1" max="120" data-multi-field="targetRecoveryPct" data-idx="${idx}" value="${escapeAttr(r.targetRecoveryPct)}" /></td>
+                <td style="min-width:128px;"><input type="text" list="multi-sku-remarks-dl" data-multi-field="defaultRemarks" data-idx="${idx}" value="${escapeAttr(r.defaultRemarks)}" /></td>
+                <td style="width:42px;">
+                  <button type="button" class="btn btn-danger btn-sm" data-multi-del="${idx}" ${draftRows.length <= 1 ? "disabled" : ""} title="Remove row">×</button>
+                </td>
+              </tr>
+            `
+          )
+          .join("");
+
+        tbody.querySelectorAll("[data-multi-field]").forEach((el) => {
+          const handler = () => {
+            const idx = Number(el.dataset.idx);
+            const field = el.dataset.multiField;
+            if (!draftRows[idx]) return;
+            draftRows[idx][field] = el.value;
+            computeSummary();
+          };
+          el.oninput = handler;
+          el.onchange = handler;
+        });
+
+        tbody.querySelectorAll("[data-multi-del]").forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.dataset.multiDel);
+            if (draftRows.length > 1) {
+              draftRows.splice(idx, 1);
+              renderRows();
+            }
+          };
+        });
+
+        computeSummary();
+      };
+
+      renderRows();
+
+      dupModeEl.onchange = () => {
+        duplicateMode = dupModeEl.value;
+        computeSummary();
+      };
+
+      root.querySelector("#multi-sku-apply-defaults-btn").onclick = () => {
+        const sec = defSecEl.value;
+        const bagWt = Math.max(0.1, Number(defBagEl.value || 25) || 25);
+        draftRows.forEach((r) => {
+          r.section = sec;
+          r.standardBagWeightKg = bagWt;
+        });
+        renderRows();
+      };
+
+      root.querySelector("#multi-sku-add-row-btn").onclick = () => {
+        const bagWt = Math.max(0.1, Number(defBagEl.value || 25) || 25);
+        draftRows.push(makeBlankRow({ section: defSecEl.value, standardBagWeightKg: bagWt }));
+        renderRows();
+      };
+
+      root.querySelector("#multi-sku-add-5-btn").onclick = () => {
+        const bagWt = Math.max(0.1, Number(defBagEl.value || 25) || 25);
+        for (let k = 0; k < 5; k += 1) {
+          draftRows.push(makeBlankRow({ section: defSecEl.value, standardBagWeightKg: bagWt }));
+        }
+        renderRows();
+      };
+
+      root.querySelector("#multi-sku-switch-csv-btn").onclick = () => {
+        openImportSkuCsvModal(state, actions);
+      };
+
+      root.querySelector("#multi-sku-cancel-btn").onclick = closeModal;
+
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const ready = computeSummary();
+        if (!ready.length) return;
+        await actions.saveBulkSkus(ready, { duplicateMode, sourceLabel: "Bulk Added SKUs" });
+      };
+    }
+  );
+}
+
+export function openImportSkuCsvModal(state, actions) {
+  const defaultSection =
+    state.sectionFilter && PLANT_SECTIONS.includes(state.sectionFilter)
+      ? state.sectionFilter
+      : PLANT_SECTIONS[0];
+
+  openModal(
+    "Import Finished Goods SKUs from CSV",
+    `
+      <form id="import-sku-csv-form" class="form-grid">
+        <div class="sku-csv-dropzone">
+          <div style="display:grid; gap:4px;">
+            <strong style="font-size:13px;">Upload CSV / TSV File or Paste Rows</strong>
+            <div style="font-size:12px; color:var(--muted); line-height:1.45;">
+              Supported columns: <code>Product Name, Section, Bag Weight (kg), Opening Stock (kg), Safety Buffer (%), Target Recovery (%), Default Remarks</code><br/>
+              Works with headered CSV files (including exported inventory CSVs) or headerless Excel/Sheets paste.
+            </div>
+          </div>
+          <div class="bom-toolbar-actions">
+            <label class="btn btn-sm" style="cursor:pointer;">
+              Choose CSV File
+              <input id="sku-csv-file-input" type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values" style="display:none;" />
+            </label>
+            <button type="button" id="sku-csv-download-tpl-btn" class="btn btn-sm">Download CSV Template</button>
+          </div>
+          <div id="sku-csv-file-badge" style="font-size:12px; color:var(--emerald-dark); font-weight:600;"></div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="sku-csv-default-section">Default Plant Section (when omitted)</label>
+            <select id="sku-csv-default-section">
+              ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === defaultSection ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="sku-csv-dup-mode">If SKU Already Exists</label>
+            <select id="sku-csv-dup-mode">
+              <option value="skip" selected>Skip Existing SKUs (Recommended)</option>
+              <option value="update">Update Existing SKUs</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="sku-csv-textarea">CSV Content</label>
+          <textarea id="sku-csv-textarea" rows="6" placeholder="Product Name,Section,Bag Weight (kg),Opening Stock (kg),Safety Buffer (%),Target Recovery (%),Default Remarks&#10;10K HOG STARTER PELLET,SAN ROQUE,25,1500,15,99.5,PELLETING" style="font-family:monospace; font-size:12px;"></textarea>
+        </div>
+
+        <div id="sku-csv-summary" class="bom-summary-indicator" style="margin-top:0;"></div>
+        <div id="sku-csv-errors" class="banner banner-warn hidden" style="display:grid; gap:4px; margin:0; padding:10px 12px; font-size:12px;"></div>
+        <div id="sku-csv-preview" class="sku-csv-preview-box hidden"></div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <button type="button" id="sku-csv-switch-multi-btn" class="btn btn-sm">Switch to Manual Multi-SKU Grid</button>
+          <div class="action-cell">
+            <button type="button" id="sku-csv-cancel-btn" class="btn btn-sm">Cancel</button>
+            <button type="submit" id="sku-csv-submit-btn" class="btn btn-primary" disabled>Import SKUs (0)</button>
+          </div>
+        </div>
+      </form>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const form = root.querySelector("#import-sku-csv-form");
+      const fileInput = root.querySelector("#sku-csv-file-input");
+      const fileBadge = root.querySelector("#sku-csv-file-badge");
+      const defSecEl = root.querySelector("#sku-csv-default-section");
+      const dupModeEl = root.querySelector("#sku-csv-dup-mode");
+      const textarea = root.querySelector("#sku-csv-textarea");
+      const summaryEl = root.querySelector("#sku-csv-summary");
+      const errorsEl = root.querySelector("#sku-csv-errors");
+      const previewEl = root.querySelector("#sku-csv-preview");
+      const submitBtn = root.querySelector("#sku-csv-submit-btn");
+
+      let currentActionable = [];
+
+      const refreshPreview = () => {
+        const dupMode = dupModeEl.value;
+        const parsed = parseBulkSkuCsv(textarea.value, {
+          defaultSection: defSecEl.value,
+          existingSkus: state.skus || []
+        });
+
+        const newRows = parsed.rows.filter((r) => !r.existingMatch);
+        const existingRows = parsed.rows.filter((r) => Boolean(r.existingMatch));
+        currentActionable = dupMode === "update" ? parsed.rows : newRows;
+
+        const totalOpeningKg = currentActionable.reduce((s, r) => s + Number(r.openingStockKg || 0), 0);
+        summaryEl.innerHTML = `
+          <div class="bom-ind-grid">
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Ready to Import</span>
+              <strong>${currentActionable.length} SKU${currentActionable.length === 1 ? "" : "s"}</strong>
+              <span class="bom-ind-sub">New ${newRows.length}${dupMode === "update" ? ` • Update ${existingRows.length}` : ` • Skipped ${existingRows.length}`}</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Opening Stock Total</span>
+              <strong>${escapeAttr(formatKg(totalOpeningKg))} kg</strong>
+              <span class="bom-ind-sub">${parsed.rows.length} valid row(s) parsed</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Parse Issues</span>
+              <strong>${parsed.errors.length}</strong>
+              <span class="bom-ind-sub">${parsed.errors.length ? "Check warnings below" : "All rows valid"}</span>
+            </div>
+          </div>
+        `;
+
+        if (parsed.errors.length) {
+          errorsEl.classList.remove("hidden");
+          errorsEl.style.display = "grid";
+          errorsEl.innerHTML = `
+            <strong>Skipped / Warnings (${parsed.errors.length})</strong>
+            <div style="max-height:90px; overflow-y:auto;">
+              ${parsed.errors.slice(0, 15).map((e) => `<div>• ${escapeAttr(e)}</div>`).join("")}
+              ${parsed.errors.length > 15 ? `<div>…and ${parsed.errors.length - 15} more.</div>` : ""}
+            </div>
+          `;
+        } else {
+          errorsEl.classList.add("hidden");
+          errorsEl.style.display = "none";
+          errorsEl.innerHTML = "";
+        }
+
+        if (parsed.rows.length) {
+          previewEl.classList.remove("hidden");
+          previewEl.innerHTML = `
+            <div class="table-wrap" style="max-height:220px; overflow-y:auto;">
+              <table>
+                <thead>
+                  <tr><th>#</th><th>Product</th><th>Section</th><th>Bag Wt</th><th>Opening kg</th><th>Buf %</th><th>Rec %</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  ${parsed.rows
+                    .slice(0, 100)
+                    .map((r) => {
+                      const actionBadge = !r.existingMatch
+                        ? `<span class="pill pill-healthy">New</span>`
+                        : dupMode === "update"
+                        ? `<span class="pill pill-warn">Update</span>`
+                        : `<span class="pill pill-neutral">Skip</span>`;
+                      return `
+                        <tr>
+                          <td>${r.lineNumber}</td>
+                          <td><strong>${escapeAttr(r.productName)}</strong><div style="font-size:11px; color:var(--muted);">${escapeAttr(r.defaultRemarks)}</div></td>
+                          <td>${escapeAttr(r.section)}</td>
+                          <td>${r.standardBagWeightKg} kg</td>
+                          <td>${escapeAttr(formatKg(r.openingStockKg))}</td>
+                          <td>${r.safetyBufferPct}%</td>
+                          <td>${r.targetRecoveryPct}%</td>
+                          <td>${actionBadge}</td>
+                        </tr>
+                      `;
+                    })
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+            ${parsed.rows.length > 100 ? `<div style="font-size:11px; color:var(--muted); padding-top:4px;">Showing first 100 of ${parsed.rows.length} rows.</div>` : ""}
+          `;
+        } else {
+          previewEl.classList.add("hidden");
+          previewEl.innerHTML = "";
+        }
+
+        submitBtn.textContent = `Import SKUs (${currentActionable.length})`;
+        submitBtn.disabled = currentActionable.length === 0;
+      };
+
+      fileInput.onchange = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const text = await file.text();
+        textarea.value = text;
+        fileBadge.textContent = `Loaded file: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+        refreshPreview();
+      };
+
+      root.querySelector("#sku-csv-download-tpl-btn").onclick = () => {
+        const csv = buildSkuImportCsvTemplate();
+        actions.downloadTextFile?.(`feed_sku_import_template_${todayIsoDate()}.csv`, csv, "text/csv;charset=utf-8;");
+      };
+
+      textarea.oninput = refreshPreview;
+      defSecEl.onchange = refreshPreview;
+      dupModeEl.onchange = refreshPreview;
+      root.querySelector("#sku-csv-switch-multi-btn").onclick = () => openMultiSkuModal(state, actions);
+      root.querySelector("#sku-csv-cancel-btn").onclick = closeModal;
+
+      refreshPreview();
+
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        if (!currentActionable.length) return;
+        await actions.saveBulkSkus(currentActionable, {
+          duplicateMode: dupModeEl.value,
+          sourceLabel: "Imported SKUs from CSV"
         });
       };
     }
@@ -1032,27 +1526,127 @@ export function openAdjustRawModal(mat, actions) {
   );
 }
 
+function buildUnifiedBomMaterialList(state, existingBom, draftLines = []) {
+  const byLower = new Map();
+
+  // 1. Live inventory materials (includes all user-added and user-edited materials)
+  for (const m of state.rawMaterials || []) {
+    const cleanName = String(m?.name || "").trim();
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    const sector = inferMaterialSector(m);
+    byLower.set(key, {
+      id: m.id || "",
+      name: cleanName,
+      category: RAW_CATEGORIES.includes(m.category) ? m.category : RAW_CATEGORIES[0],
+      sector,
+      movementTag: inferMovementTag(m),
+      defaultInclusionPct: Math.max(0.1, Number(m.usageSharePct || 5)),
+      currentStockKg: Math.max(0, Number(m.currentStockKg || 0)),
+      inInventory: true,
+      sourceLabel: `In Stock: ${formatKg(Number(m.currentStockKg || 0))} kg`
+    });
+  }
+
+  // 2. Standard 52-material plant catalog items missing from inventory
+  for (const spec of FEED_MATERIAL_CATALOG) {
+    const cleanName = String(spec.name || "").trim();
+    const key = cleanName.toLowerCase();
+    if (!cleanName || byLower.has(key)) continue;
+    const sector = inferMaterialSector({ name: cleanName, category: spec.category, supplierName: spec.defaultSupplier });
+    byLower.set(key, {
+      id: "",
+      name: cleanName,
+      category: RAW_CATEGORIES.includes(spec.category) ? spec.category : RAW_CATEGORIES[0],
+      sector,
+      movementTag: spec.movementTag || inferMovementTag({ name: cleanName, category: spec.category }),
+      defaultInclusionPct: Math.max(0.1, Number(spec.defaultInclusionPct || 1)),
+      currentStockKg: Math.max(0, Number(spec.defaultStockKg || 0)),
+      inInventory: false,
+      sourceLabel: `Catalog Default: ${formatKg(Number(spec.defaultStockKg || 0))} kg`
+    });
+  }
+
+  // 3. Previously used/edited ingredient names from saved BOMs or current draft lines
+  const historicalLines = [
+    ...((state.boms || []).flatMap((bom) => bom.lines || [])),
+    ...((existingBom?.lines || [])),
+    ...(draftLines || [])
+  ];
+  for (const line of historicalLines) {
+    const cleanName = String(line?.materialName || "").trim();
+    const key = cleanName.toLowerCase();
+    if (!cleanName || byLower.has(key)) continue;
+    const matProxy = { name: cleanName, category: line.category || RAW_CATEGORIES[0], supplierName: line.notes || "" };
+    const sector = inferMaterialSector(matProxy);
+    byLower.set(key, {
+      id: String(line?.materialId || ""),
+      name: cleanName,
+      category: RAW_CATEGORIES.includes(line?.category) ? line.category : RAW_CATEGORIES[0],
+      sector,
+      movementTag: inferMovementTag(matProxy),
+      defaultInclusionPct: Math.max(0.1, Number(line?.inclusionPct || 1)),
+      currentStockKg: 0,
+      inInventory: false,
+      sourceLabel: "Previous BOM Material"
+    });
+  }
+
+  return Array.from(byLower.values()).sort((a, b) => {
+    if (a.inInventory !== b.inInventory) return a.inInventory ? -1 : 1;
+    if (a.sector.isMicro !== b.sector.isMicro) return a.sector.isMicro ? 1 : -1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
 export function openBomModal(state, existingBom, actions) {
   const isEdit = Boolean(existingBom);
+  const initialPool = buildUnifiedBomMaterialList(state, existingBom, []);
   const b = existingBom || {
     productName: state.skus[0]?.productName || "",
     section: state.skus[0]?.section || PLANT_SECTIONS[0],
     batchBaseKg: 1000,
     yieldLossPct: 1.5,
     notes: "",
-    lines: state.rawMaterials.slice(0, 2).map((m) => ({
+    lines: initialPool.slice(0, 2).map((m) => ({
       materialId: m.id,
       materialName: m.name,
       category: m.category,
       inclusionPct: 25
     }))
   };
-  let draftLines = (b.lines && b.lines.length ? b.lines : [{ materialName: state.rawMaterials[0]?.name || "", inclusionPct: 50 }]).map((l) => ({ ...l }));
+  let draftLines = (
+    b.lines && b.lines.length
+      ? b.lines
+      : [{ materialId: initialPool[0]?.id || "", materialName: initialPool[0]?.name || "", category: initialPool[0]?.category || RAW_CATEGORIES[0], inclusionPct: 50 }]
+  ).map((l) => ({ ...l }));
 
-  const matOptions = (selectedName) =>
-    state.rawMaterials
-      .map((m) => `<option value="${escapeAttr(m.name)}" ${m.name === selectedName ? "selected" : ""}>${escapeAttr(m.name)}</option>`)
+  const unifiedMaterials = buildUnifiedBomMaterialList(state, existingBom, draftLines);
+  const unifiedByLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
+
+  const matOptions = (selectedName) => {
+    const selectedClean = String(selectedName || "").trim();
+    const list = [...unifiedMaterials];
+    if (selectedClean && !unifiedByLower.has(selectedClean.toLowerCase())) {
+      list.unshift({
+        id: "",
+        name: selectedClean,
+        category: RAW_CATEGORIES[0],
+        sector: inferMaterialSector({ name: selectedClean }),
+        movementTag: "CUSTOM",
+        defaultInclusionPct: 1,
+        currentStockKg: 0,
+        inInventory: false,
+        sourceLabel: "Custom"
+      });
+    }
+    return list
+      .map((m) => {
+        const tag = m.inInventory ? `Stock ${formatKg(m.currentStockKg)} kg` : m.sourceLabel;
+        return `<option value="${escapeAttr(m.name)}" ${m.name.toLowerCase() === selectedClean.toLowerCase() ? "selected" : ""}>${escapeAttr(m.name)} (${escapeAttr(tag)})</option>`;
+      })
       .join("");
+  };
 
   openModal(
     isEdit ? `Edit BOM Formula • ${b.productName}` : "Create Feed BOM Formula",
@@ -1081,53 +1675,148 @@ export function openBomModal(state, existingBom, actions) {
           </div>
         </div>
         <div class="form-field">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <label>Ingredient Lines (<span id="bom-total-pct">0</span>%)</label>
-            <button id="bom-add-line-btn" type="button" class="btn btn-sm">+ Add Ingredient</button>
+          <div class="bom-toolbar">
+            <label style="margin:0;">Ingredient Lines (<span id="bom-total-pct">0</span>%)</label>
+            <div class="bom-toolbar-actions">
+              <button id="bom-add-all-btn" type="button" class="btn btn-sm">+ Add All Materials (${unifiedMaterials.length})</button>
+              <button id="bom-add-line-btn" type="button" class="btn btn-sm">+ Add Ingredient</button>
+              <button id="bom-balance-btn" type="button" class="btn btn-sm hidden">Scale to 100%</button>
+            </div>
           </div>
-          <div id="bom-lines-box" style="display:grid; gap:8px; margin-top:6px;"></div>
+          <div id="bom-total-indicator" class="bom-summary-indicator"></div>
+          <div id="bom-lines-box" style="display:grid; gap:8px; margin-top:6px; max-height:280px; overflow-y:auto; padding-right:2px;"></div>
         </div>
         <div class="form-field">
           <label>Formula Notes</label>
           <input name="notes" value="${escapeAttr(b.notes || "")}" placeholder="Optional formulation notes" />
         </div>
-        <button type="submit" class="btn btn-primary">${isEdit ? "Save BOM Formula" : "Save BOM Formula"}</button>
+        <button type="submit" class="btn btn-primary">Save BOM Formula</button>
       </form>
     `,
     (root) => {
       const form = root.querySelector("#bom-form");
       const linesBox = root.querySelector("#bom-lines-box");
       const totalLabel = root.querySelector("#bom-total-pct");
+      const indicatorEl = root.querySelector("#bom-total-indicator");
+      const addAllBtn = root.querySelector("#bom-add-all-btn");
+      const balanceBtn = root.querySelector("#bom-balance-btn");
 
       const updateTotal = () => {
-        const sum = draftLines.reduce((s, l) => s + Number(l.inclusionPct || 0), 0);
-        totalLabel.textContent = sum.toFixed(2);
+        const batchBaseKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
+        const totalPct = draftLines.reduce((s, l) => s + Number(l.inclusionPct || 0), 0);
+        const totalBatchReqKg = (totalPct / 100) * batchBaseKg;
+
+        const seenNames = new Set();
+        let macroCount = 0;
+        let microCount = 0;
+        let inventoryMatchedCount = 0;
+        let catalogNewCount = 0;
+        let totalInventoryStockKg = 0;
+        let totalCatalogStockKg = 0;
+
+        for (const l of draftLines) {
+          const clean = String(l.materialName || "").trim();
+          const key = clean.toLowerCase();
+          const meta = unifiedByLower.get(key);
+          const sector = meta?.sector || inferMaterialSector({ name: clean, category: l.category, supplierName: l.notes });
+          if (sector.isMicro) microCount += 1;
+          else macroCount += 1;
+
+          if (key && !seenNames.has(key)) {
+            seenNames.add(key);
+            if (meta?.inInventory) {
+              inventoryMatchedCount += 1;
+              totalInventoryStockKg += meta.currentStockKg;
+            } else {
+              catalogNewCount += 1;
+              totalCatalogStockKg += meta?.currentStockKg || 0;
+            }
+          }
+        }
+
+        const totalAllMaterialStockKg = totalInventoryStockKg + totalCatalogStockKg;
+        const missingFromBomCount = unifiedMaterials.filter((m) => !seenNames.has(m.name.toLowerCase())).length;
+
+        totalLabel.textContent = totalPct.toFixed(2);
+        if (addAllBtn) {
+          addAllBtn.textContent = missingFromBomCount > 0
+            ? `+ Add All Materials (+${missingFromBomCount})`
+            : `All Materials Added (${unifiedMaterials.length})`;
+          addAllBtn.disabled = missingFromBomCount === 0;
+        }
+        if (balanceBtn) {
+          const diff = Math.abs(totalPct - 100);
+          balanceBtn.classList.toggle("hidden", !(draftLines.length > 0 && totalPct > 0 && diff > 0.15));
+        }
+
+        const pctTone = Math.abs(totalPct - 100) <= 0.15 ? "healthy" : totalPct > 100.15 ? "critical" : "warn";
+        indicatorEl.innerHTML = `
+          <div class="bom-ind-grid">
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Added Materials</span>
+              <strong>${draftLines.length} / ${unifiedMaterials.length}</strong>
+              <span class="bom-ind-sub">Macro ${macroCount} • Micro ${microCount}</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Total Stock Value</span>
+              <strong>${escapeAttr(formatKg(totalAllMaterialStockKg))} kg</strong>
+              <span class="bom-ind-sub">${inventoryMatchedCount} edited/in-stock (${escapeAttr(formatKg(totalInventoryStockKg))} kg)${catalogNewCount > 0 ? ` • ${catalogNewCount} catalog` : ""}</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Batch Req. Amount</span>
+              <strong>${escapeAttr(formatKg(totalBatchReqKg))} kg</strong>
+              <span class="bom-ind-sub"><span class="pill pill-${pctTone}" style="padding:1px 7px;">${totalPct.toFixed(1)}% formula</span></span>
+            </div>
+          </div>
+        `;
       };
 
       const renderLines = () => {
+        const batchBaseKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
         linesBox.innerHTML = draftLines
-          .map(
-            (l, idx) => `
-              <div class="bom-line-row">
-                <select data-bom-mat="${idx}">${matOptions(l.materialName)}</select>
-                <input data-bom-pct="${idx}" type="number" step="0.01" min="0" max="100" value="${escapeAttr(l.inclusionPct)}" />
-                <button type="button" class="btn btn-danger btn-sm" data-bom-del="${idx}" ${draftLines.length <= 1 ? "disabled" : ""}>×</button>
+          .map((l, idx) => {
+            const pctVal = Math.max(0, Number(l.inclusionPct || 0));
+            const reqKg = (pctVal / 100) * batchBaseKg;
+            const meta = unifiedByLower.get(String(l.materialName || "").trim().toLowerCase());
+            const stockTag = meta
+              ? `${meta.inInventory ? "On hand" : "Catalog"} ${formatKg(meta.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`
+              : `${formatKg(reqKg)} kg/run`;
+            return `
+              <div class="bom-line-wrap">
+                <div class="bom-line-row">
+                  <select data-bom-mat="${idx}">${matOptions(l.materialName)}</select>
+                  <input data-bom-pct="${idx}" type="number" step="0.01" min="0" max="100" value="${escapeAttr(l.inclusionPct)}" />
+                  <button type="button" class="btn btn-danger btn-sm" data-bom-del="${idx}" ${draftLines.length <= 1 ? "disabled" : ""}>×</button>
+                </div>
+                <div class="bom-line-meta" data-bom-meta="${idx}">${escapeAttr(stockTag)}</div>
               </div>
-            `
-          )
+            `;
+          })
           .join("");
+
         linesBox.querySelectorAll("[data-bom-mat]").forEach((sel) => {
           sel.onchange = () => {
             const i = Number(sel.dataset.bomMat);
-            const mat = state.rawMaterials.find((m) => m.name === sel.value);
+            const meta = unifiedByLower.get(String(sel.value || "").trim().toLowerCase());
             draftLines[i].materialName = sel.value;
-            draftLines[i].materialId = mat?.id || "";
-            draftLines[i].category = mat?.category || RAW_CATEGORIES[0];
+            draftLines[i].materialId = meta?.id || "";
+            draftLines[i].category = meta?.category || RAW_CATEGORIES[0];
+            renderLines();
           };
         });
         linesBox.querySelectorAll("[data-bom-pct]").forEach((inp) => {
           inp.oninput = () => {
-            draftLines[Number(inp.dataset.bomPct)].inclusionPct = Number(inp.value || 0);
+            const i = Number(inp.dataset.bomPct);
+            draftLines[i].inclusionPct = Number(inp.value || 0);
+            const metaEl = linesBox.querySelector(`[data-bom-meta="${i}"]`);
+            if (metaEl) {
+              const bKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
+              const reqKg = (Math.max(0, Number(draftLines[i].inclusionPct || 0)) / 100) * bKg;
+              const meta = unifiedByLower.get(String(draftLines[i].materialName || "").trim().toLowerCase());
+              metaEl.textContent = meta
+                ? `${meta.inInventory ? "On hand" : "Catalog"} ${formatKg(meta.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`
+                : `${formatKg(reqKg)} kg/run`;
+            }
             updateTotal();
           };
         });
@@ -1144,16 +1833,58 @@ export function openBomModal(state, existingBom, actions) {
 
       renderLines();
 
+      form.batchBaseKg.oninput = () => {
+        renderLines();
+      };
+
       root.querySelector("#bom-add-line-btn").onclick = () => {
-        const firstMat = state.rawMaterials[0];
+        const used = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
+        const nextMat = unifiedMaterials.find((m) => !used.has(m.name.toLowerCase())) || unifiedMaterials[0];
+        if (!nextMat) return;
         draftLines.push({
-          materialId: firstMat?.id || "",
-          materialName: firstMat?.name || "",
-          category: firstMat?.category || RAW_CATEGORIES[0],
-          inclusionPct: 1
+          materialId: nextMat.id || "",
+          materialName: nextMat.name,
+          category: nextMat.category || RAW_CATEGORIES[0],
+          inclusionPct: Math.min(100, Math.max(0.1, Number(nextMat.defaultInclusionPct || 1)))
         });
         renderLines();
       };
+
+      if (addAllBtn) {
+        addAllBtn.onclick = () => {
+          const used = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
+          const remaining = unifiedMaterials.filter((m) => !used.has(m.name.toLowerCase()));
+          if (!remaining.length) return;
+          for (const mat of remaining) {
+            draftLines.push({
+              materialId: mat.id || "",
+              materialName: mat.name,
+              category: mat.category || RAW_CATEGORIES[0],
+              inclusionPct: Math.min(100, Math.max(0.1, Number(mat.defaultInclusionPct || 1))),
+              notes: mat.movementTag || ""
+            });
+          }
+          renderLines();
+        };
+      }
+
+      if (balanceBtn) {
+        balanceBtn.onclick = () => {
+          const currentSum = draftLines.reduce((s, l) => s + Math.max(0, Number(l.inclusionPct || 0)), 0);
+          if (currentSum <= 0 || !draftLines.length) return;
+          let running = 0;
+          draftLines.forEach((l, idx) => {
+            if (idx === draftLines.length - 1) {
+              l.inclusionPct = Number(Math.max(0.01, 100 - running).toFixed(2));
+            } else {
+              const scaled = Number(Math.max(0.01, (Math.max(0, Number(l.inclusionPct || 0)) / currentSum) * 100).toFixed(2));
+              l.inclusionPct = scaled;
+              running += scaled;
+            }
+          });
+          renderLines();
+        };
+      }
 
       form.productName.onchange = () => {
         const sku = state.skus.find((x) => x.productName === form.productName.value);
@@ -1164,11 +1895,13 @@ export function openBomModal(state, existingBom, actions) {
       form.onsubmit = async (e) => {
         e.preventDefault();
         const syncedLines = draftLines.map((l) => {
-          const mat = state.rawMaterials.find((m) => m.name === l.materialName);
+          const cleanName = String(l.materialName || "").trim();
+          const mat = (state.rawMaterials || []).find((m) => String(m.name || "").trim().toLowerCase() === cleanName.toLowerCase());
+          const meta = unifiedByLower.get(cleanName.toLowerCase());
           return {
-            materialId: mat?.id || l.materialId || "",
-            materialName: l.materialName || mat?.name || "",
-            category: mat?.category || l.category || RAW_CATEGORIES[0],
+            materialId: mat?.id || meta?.id || l.materialId || "",
+            materialName: mat?.name || cleanName || meta?.name || "",
+            category: mat?.category || meta?.category || l.category || RAW_CATEGORIES[0],
             inclusionPct: Number(l.inclusionPct || 0),
             notes: l.notes || ""
           };

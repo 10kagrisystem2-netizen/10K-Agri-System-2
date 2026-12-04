@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.OperationsCalculator
 import com.example.model.DispatchRecord
 import com.example.model.PlantSection
@@ -605,6 +606,7 @@ fun ReprocessScreen(
     pendingDeleteItem?.let { toDelete ->
         AlertDialog(
             onDismissRequest = { pendingDeleteItem = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = { Icon(Icons.Filled.Warning, contentDescription = null, tint = StatusCriticalTextDark) },
             title = { Text("Delete Reprocess Entry?") },
             text = {

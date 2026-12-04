@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.OpsTab
 import com.example.data.AdminResetSecurityStore
@@ -142,6 +143,7 @@ fun SelectiveResetDialog(
 
         AlertDialog(
             onDismissRequest = { pendingPlan = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = Icons.Filled.Warning,
@@ -430,6 +432,7 @@ fun SelectiveResetDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

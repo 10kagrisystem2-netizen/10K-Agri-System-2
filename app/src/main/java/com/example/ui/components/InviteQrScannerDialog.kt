@@ -104,6 +104,7 @@ fun InviteQrPassDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         icon = {
             Icon(
                 imageVector = Icons.Filled.QrCode2,
@@ -302,7 +303,10 @@ fun InviteQrScannerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false
+        )
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surface,

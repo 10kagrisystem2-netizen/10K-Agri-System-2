@@ -62,6 +62,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.OperationsCalculator
 import com.example.model.CustomerOrder
 import com.example.model.OrderStatus
@@ -1133,6 +1134,7 @@ fun ScheduleScreen(
     pendingCancelRun?.let { runToCancel ->
         AlertDialog(
             onDismissRequest = { pendingCancelRun = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             title = { Text("Cancel Production Run?") },
             text = {
                 Text(
@@ -1166,6 +1168,7 @@ fun ScheduleScreen(
         val canEdit = runToEdit.status == ScheduleStatus.SCHEDULED.label || runToEdit.status == ScheduleStatus.IN_PROGRESS.label
         AlertDialog(
             onDismissRequest = { pendingEditRun = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = Icons.Filled.Edit,
@@ -1221,6 +1224,7 @@ fun ScheduleScreen(
     pendingDeleteRun?.let { runToDelete ->
         AlertDialog(
             onDismissRequest = { pendingDeleteRun = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = Icons.Filled.Delete,

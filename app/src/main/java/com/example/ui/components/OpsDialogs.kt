@@ -75,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.OperationsCalculator
 import com.example.model.CustomerEntity
 import com.example.model.CustomerOrder
@@ -494,6 +495,7 @@ fun LogDispatchDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = {
             Text(
                 text = if (existingDispatch == null) "Log Dispatch" else "Edit Dispatch ${existingDispatch.drReference}",
@@ -2249,6 +2251,7 @@ fun LogDispatchDialog(
 
         AlertDialog(
             onDismissRequest = { showAskAddCustomerDialog = false },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = Icons.Filled.PersonAdd,
@@ -2514,6 +2517,7 @@ fun LogDispatchDialog(
         }
         AlertDialog(
             onDismissRequest = { showShortageFlagDialog = false },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = Icons.Filled.Warning,
@@ -2695,6 +2699,7 @@ fun OrderEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text(if (existingOrder == null) "New Customer Order" else "Edit Order ${existingOrder.orderCode}") },
         text = {
             Column(
@@ -3428,6 +3433,7 @@ fun ScheduleRunDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = {
             Text(
                 if (draftItems.size > 1) "Schedule ${draftItems.size} Production Runs"
@@ -4028,6 +4034,7 @@ fun EditScheduleRunDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text("Edit Scheduled Run") },
         text = {
             Column(
@@ -4354,6 +4361,7 @@ fun LogBatchDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = {
             Text(
                 when {
@@ -4936,6 +4944,7 @@ fun BulkPasteDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text("Bulk Paste Production Rows") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -5004,6 +5013,7 @@ fun SkuEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text(if (existingSku == null) "Add Product" else "Edit Product") },
         text = {
             Column(
@@ -5186,6 +5196,7 @@ fun ManageSkusDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text("Product Name List (${skus.size})") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -5286,6 +5297,7 @@ fun ManageSkusDialog(
     pendingDelete?.let { item ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             title = { Text("Delete Product?") },
             text = {
                 Text("Remove \"${item.productName}\" (${item.section}) from the list? Existing historical batches/orders will remain intact.")
@@ -5341,6 +5353,7 @@ fun ManageCustomersDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text("Customers Directory (${customers.size})") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -5514,6 +5527,7 @@ fun ManageCustomersDialog(
     pendingEditConfirm?.let { cust ->
         AlertDialog(
             onDismissRequest = { pendingEditConfirm = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = Icons.Filled.Edit,
@@ -5549,6 +5563,7 @@ fun ManageCustomersDialog(
     pendingDelete?.let { cust ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = Icons.Filled.Delete,
@@ -5595,6 +5610,7 @@ fun CustomerEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text(if (existingCustomer == null) "Add New Customer" else "Edit Customer") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

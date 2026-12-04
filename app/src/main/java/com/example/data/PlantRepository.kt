@@ -2503,7 +2503,7 @@ class PlantRepository(
         require(bom.productName.trim().length in 1..120) { "Product name must be 1–120 characters" }
         require(bom.batchBaseKg in 1.0..100_000.0) { "Batch base weight must be 1–100,000 kg" }
         require(bom.yieldLossPct in 0.0..50.0) { "Yield loss % must be 0–50%" }
-        require(bom.lines.size in 1..40) { "BOM must include 1–40 raw material lines" }
+        require(bom.lines.size in 1..200) { "BOM must include 1–200 raw material lines" }
         require(bom.notes.trim().length <= 300) { "Notes must be <= 300 chars" }
         bom.lines.forEach { line ->
             require(line.materialName.trim().isNotEmpty()) { "Every BOM line needs a material name" }
@@ -2512,7 +2512,7 @@ class PlantRepository(
     }
 
     private fun bomLinesToMaps(lines: List<BomIngredientLine>): List<Map<String, Any>> =
-        lines.take(40).map { line ->
+        lines.take(200).map { line ->
             mapOf(
                 "materialId" to line.materialId.trim().take(128),
                 "materialName" to line.materialName.trim().take(120),

@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.domain.ExportFileFormat
 import com.example.domain.ReportExporter
@@ -311,6 +312,7 @@ fun SendToMessengerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         icon = {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.Send,

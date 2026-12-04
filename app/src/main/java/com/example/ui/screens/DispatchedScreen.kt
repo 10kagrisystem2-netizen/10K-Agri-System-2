@@ -68,6 +68,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.OperationsCalculator
 import com.example.model.CustomerOrder
 import com.example.model.DispatchRecord
@@ -514,6 +515,7 @@ fun DispatchedScreen(
     pendingDeleteDispatch?.let { toDelete ->
         AlertDialog(
             onDismissRequest = { pendingDeleteDispatch = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = { Icon(Icons.Filled.Warning, contentDescription = "Delete dispatch", tint = StatusCriticalTextDark) },
             title = { Text("Delete Dispatch ${toDelete.drReference}?") },
             text = {

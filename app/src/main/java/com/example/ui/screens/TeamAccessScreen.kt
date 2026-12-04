@@ -88,6 +88,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.DEFAULT_INVITE_WEB_BASE_URL
 import com.example.domain.PLANT_SCOPE_ALL
 import com.example.domain.PLANT_SCOPE_OPTIONS
@@ -1245,6 +1246,7 @@ fun TeamAccessScreen(
     memberPendingRemoval?.let { (memberUid, inviteId, email) ->
         AlertDialog(
             onDismissRequest = { memberPendingRemoval = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             title = { Text("Remove Team Access") },
             text = {
                 Text("Revoke shared Bulacan Plant access for $email? They will immediately lose access to this workspace.")
@@ -1271,6 +1273,7 @@ fun TeamAccessScreen(
     if (confirmLeaveShared) {
         AlertDialog(
             onDismissRequest = { confirmLeaveShared = false },
+            properties = DialogProperties(dismissOnClickOutside = false),
             title = { Text("Leave Shared Workspace") },
             text = {
                 Text("Leave this shared Bulacan Plant workspace and switch back to your personal workspace?")
@@ -1546,6 +1549,7 @@ private fun InviteTeamMemberDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text("Invite Team Member") },
         text = {
             Column(

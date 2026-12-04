@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,9 +16,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -47,14 +50,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +68,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.OperationsCalculator
 import com.example.model.BomIngredientLine
 import com.example.model.FeedBomEntity
@@ -713,63 +716,85 @@ fun FeedBomScreen(
     }
 
     if (showBomEditorSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
+        Dialog(
             onDismissRequest = {
                 showBomEditorSheet = false
                 editorPreloadedBom = null
             },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.background
+            properties = DialogProperties(
+                dismissOnClickOutside = false,
+                usePlatformDefaultWidth = false
+            )
         ) {
-            Column(
+            BackHandler {
+                showBomEditorSheet = false
+                editorPreloadedBom = null
+            }
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 12.dp, vertical = 16.dp)
+                    .imePadding(),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    shape = RoundedCornerShape(20.dp),
+                    tonalElevation = 6.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 720.dp)
+                        .heightIn(max = 740.dp)
                 ) {
-                    Text(
-                        text = when {
-                            editorPreloadedBom?.id?.isNotBlank() == true -> "Edit Feed BOM"
-                            editorPreloadedBom != null -> "Clone Feed BOM"
-                            else -> "New Feed BOM"
-                        },
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    IconButton(
-                        onClick = {
-                            showBomEditorSheet = false
-                            editorPreloadedBom = null
-                        },
-                        modifier = Modifier.size(48.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Close BOM editor"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when {
+                                    editorPreloadedBom?.id?.isNotBlank() == true -> "Edit Feed BOM"
+                                    editorPreloadedBom != null -> "Clone Feed BOM"
+                                    else -> "New Feed BOM"
+                                },
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            IconButton(
+                                onClick = {
+                                    showBomEditorSheet = false
+                                    editorPreloadedBom = null
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Close BOM editor"
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        BomFormulaBuilderCard(
+                            skus = state.skus,
+                            existingMaterials = state.rawMaterials,
+                            existingBoms = state.boms,
+                            preloadedBom = editorPreloadedBom,
+                            onClearPreloadedBom = { editorPreloadedBom = null },
+                            onSaveBomWithNewMaterials = { newMats, existingBom, prodName, sec, baseKg, lossPct, lines, notes ->
+                                onSaveBomWithNewMaterials(newMats, existingBom, prodName, sec, baseKg, lossPct, lines, notes)
+                                showBomEditorSheet = false
+                                editorPreloadedBom = null
+                            }
                         )
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                BomFormulaBuilderCard(
-                    skus = state.skus,
-                    existingMaterials = state.rawMaterials,
-                    existingBoms = state.boms,
-                    preloadedBom = editorPreloadedBom,
-                    onClearPreloadedBom = { editorPreloadedBom = null },
-                    onSaveBomWithNewMaterials = { newMats, existingBom, prodName, sec, baseKg, lossPct, lines, notes ->
-                        onSaveBomWithNewMaterials(newMats, existingBom, prodName, sec, baseKg, lossPct, lines, notes)
-                        showBomEditorSheet = false
-                        editorPreloadedBom = null
-                    }
-                )
             }
         }
     }
@@ -857,6 +882,7 @@ private fun ManageRawMaterialsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1041,6 +1067,7 @@ private fun ManageRawMaterialsDialog(
     pendingDelete?.let { mat ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             title = { Text("Delete Raw Material?") },
             text = { Text("Permanently remove ${mat.name} from inventory?") },
             confirmButton = {

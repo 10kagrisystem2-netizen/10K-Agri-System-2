@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.OperationsCalculator
 import com.example.model.ReprocessItem
 import com.example.ui.theme.OnStatusCriticalContainer
@@ -67,6 +68,7 @@ fun MarkReprocessDamagedDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         icon = {
             Icon(
                 imageVector = Icons.Filled.Warning,

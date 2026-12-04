@@ -1484,4 +1484,26 @@ test("daily_logs rules enforce date docId, schema keys, and workspace role permi
   await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/daily_logs`).doc("2026-11-27").delete());
 });
 
+test("Feed BOM allows up to 200 material lines so all catalog + user materials can be included", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = new Date(Date.now() - 2000);
+  const lines = Array.from({ length: 60 }, (_, idx) => ({
+    materialId: `mat_${idx + 1}`,
+    materialName: `Feed Material ${idx + 1}`,
+    inclusionPct: idx === 0 ? 41 : 1,
+  }));
 
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/boms`).doc("bom_full_60").set({
+      userId: ALICE_UID,
+      productName: "FULL BLEND MASH",
+      section: "SAN ROQUE",
+      batchBaseKg: 1000,
+      yieldLossPct: 1.5,
+      lines,
+      notes: "Includes all catalog and custom user materials",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});

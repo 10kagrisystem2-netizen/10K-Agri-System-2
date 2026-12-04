@@ -210,7 +210,7 @@ service cloud.firestore {
              isValidSection(data.section) &&
              data.batchBaseKg is number && data.batchBaseKg > 0 && data.batchBaseKg <= 100000 &&
              data.yieldLossPct is number && data.yieldLossPct >= 0 && data.yieldLossPct <= 50 &&
-             data.lines is list && data.lines.size() >= 1 && data.lines.size() <= 40 &&
+             data.lines is list && data.lines.size() >= 1 && data.lines.size() <= 200 &&
              data.notes is string && data.notes.size() <= 300;
     }
 

@@ -46,6 +46,7 @@ import {
   buildScheduleCreatePayload,
   buildSettingsCreatePayload,
   buildSkuCreatePayload,
+  buildSkuImportCsvTemplate,
   buildSkuUpdatePayload,
   buildWebInviteLink,
   buildWorkspaceInviteCode,
@@ -58,6 +59,7 @@ import {
   computeSkuSummaries,
   displayProductNameForSection,
   extractPlantFromWorkspaceName,
+  findMatchingExistingSku,
   findMatchingInviteByCodeOrLink,
   formatBags,
   formatKg,
@@ -67,7 +69,10 @@ import {
   normalizePlantSectionTarget,
   orderedSectionsForNames,
   parseBulkBatchRows,
+  parseBulkSkuCsv,
+  parseCsvTable,
   parseInviteQueryParams,
+  resolvePlantSectionInput,
   resolveWorkspaceSelection,
   wrapTextLines
 } from "../operations.js";
@@ -949,7 +954,88 @@ test("buildFinishedGoodsSnapshotPayload generates Picture 3 inventory-only layou
   assert.equal(singlePlant.kpiSummary, "Available: 200 bags (10,000.00 kg)");
 });
 
+test("buildBomCreatePayload preserves 60+ materials (including edited and custom materials) up to 200 lines", () => {
+  const ts = "SERVER_TS";
+  const lines = Array.from({ length: 65 }, (_, idx) => ({
+    materialId: `mat_${idx + 1}`,
+    materialName: `Custom Feed Material ${idx + 1}`,
+    inclusionPct: idx < 20 ? 4.5 : 0.222
+  }));
+  const payload = buildBomCreatePayload(
+    "uid_1",
+    {
+      productName: "Full Blend Feed",
+      batchSizeKg: 1000,
+      lines
+    },
+    ts
+  );
+  assert.equal(payload.lines.length, 65);
+  assert.equal(payload.lines[64].materialName, "Custom Feed Material 65");
+});
 
+test("parseBulkSkuCsv parses headered CSV with BOM, quoted names, bag-to-kg conversion, and existing match detection", () => {
+  const existingSkus = [
+    { id: "sku_1", productName: "10K HOG STARTER", section: "SAN ROQUE", standardBagWeightKg: 25 }
+  ];
+  const csv = [
+    "\uFEFFProduct Name,Plant Section,Bag Weight (kg),Available Bags,Safety Buffer (%),Target Recovery (%),Default Remarks",
+    '"10K HOG, STARTER SPECIAL",la union,50,12,20,98.5,PELLETING',
+    "10K HOG STARTER,SR,25,10,15,99.5,MIXING"
+  ].join("\r\n");
 
+  const result = parseBulkSkuCsv(csv, { existingSkus });
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.rows.length, 2);
+  assert.equal(result.duplicateCount, 1);
 
+  assert.equal(result.rows[0].productName, "10K HOG, STARTER SPECIAL");
+  assert.equal(result.rows[0].section, "LA UNION QUAIL FEEDS");
+  assert.equal(result.rows[0].standardBagWeightKg, 50);
+  assert.equal(result.rows[0].openingStockKg, 600);
+  assert.equal(result.rows[0].safetyBufferPct, 20);
+  assert.equal(result.rows[0].targetRecoveryPct, 98.5);
+  assert.equal(result.rows[0].defaultRemarks, "PELLETING");
+  assert.equal(result.rows[0].existingMatch, null);
 
+  assert.equal(result.rows[1].productName, "10K HOG STARTER");
+  assert.equal(result.rows[1].section, "SAN ROQUE");
+  assert.equal(result.rows[1].openingStockKg, 250);
+  assert.equal(result.rows[1].existingMatch?.id, "sku_1");
+});
+
+test("parseBulkSkuCsv supports headerless TSV paste, enforces bounds, and skips intra-CSV duplicates", () => {
+  const tsv = [
+    "DUCK FINISHER PELLET\tPANDACAQUI\t25\t1250\t15\t99.5\tPELLETING",
+    "DUCK FINISHER PELLET\tPANDACAQUI\t25\t900",
+    "BAD BAG WEIGHT SKU\tSELECTA\t2500\t100",
+    "DEFAULT SECTION SKU\t50\t500"
+  ].join("\n");
+
+  const result = parseBulkSkuCsv(tsv, { defaultSection: "SELECTA" });
+  assert.equal(result.rows.length, 2);
+  assert.equal(result.duplicateCount, 1);
+  assert.equal(result.errors.length, 2);
+  assert.match(result.errors[0], /Duplicate entry inside CSV/);
+  assert.match(result.errors[1], /Bag Weight must be between/);
+
+  assert.equal(result.rows[0].section, "PANDACAQUI");
+  assert.equal(result.rows[0].openingStockKg, 1250);
+  assert.equal(result.rows[1].productName, "DEFAULT SECTION SKU");
+  assert.equal(result.rows[1].section, "SELECTA");
+  assert.equal(result.rows[1].standardBagWeightKg, 50);
+  assert.equal(result.rows[1].openingStockKg, 500);
+});
+
+test("buildSkuImportCsvTemplate and resolvePlantSectionInput round-trip cleanly", () => {
+  assert.equal(resolvePlantSectionInput("quail", "SAN ROQUE"), "LA UNION QUAIL FEEDS");
+  assert.equal(resolvePlantSectionInput("panda", "SAN ROQUE"), "PANDACAQUI");
+  assert.equal(resolvePlantSectionInput("", "SELECTA"), "SELECTA");
+
+  const templateCsv = buildSkuImportCsvTemplate();
+  const parsed = parseBulkSkuCsv(templateCsv);
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.rows.length, 3);
+  assert.equal(parsed.rows[0].productName, "10K HOG STARTER PELLET");
+  assert.equal(parsed.rows[2].section, "LA UNION QUAIL FEEDS");
+});

@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.OperationsCalculator
 import com.example.model.BomIngredientLine
 import com.example.model.FeedBomEntity
@@ -565,6 +566,7 @@ fun FeedTypeBomBreakdownCard(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
+            properties = DialogProperties(dismissOnClickOutside = false),
             title = { Text("Delete Feed BOM?") },
             text = {
                 Text("Remove the Bill of Materials for ${bom.productName}? Raw material stock records will stay in inventory.")
@@ -592,6 +594,7 @@ fun FeedTypeBomBreakdownCard(
     materialPendingDelete?.let { targetMat ->
         AlertDialog(
             onDismissRequest = { materialPendingDelete = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             title = { Text("Delete Raw Material?") },
             text = {
                 Text("Remove ${targetMat.name} from raw material inventory? Feed BOM formulas will remain intact and show this line as Unlinked until re-added.")

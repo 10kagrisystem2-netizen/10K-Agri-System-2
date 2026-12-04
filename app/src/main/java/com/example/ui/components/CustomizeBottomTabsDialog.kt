@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.OpsTab
 import com.example.data.TabPreferencesStore
 import com.example.ui.theme.ForestEmerald
@@ -74,6 +75,7 @@ fun CustomizeBottomTabsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.OperationsCalculator
 import com.example.model.DispatchRecord
 import com.example.model.DispatchReturnReasons
@@ -205,6 +206,7 @@ fun AddEditReprocessDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         icon = {
             Icon(
                 imageVector = Icons.Filled.RestartAlt,
@@ -618,6 +620,7 @@ fun FlagReprocessToInventoryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         icon = {
             Icon(
                 imageVector = Icons.Filled.Inventory2,

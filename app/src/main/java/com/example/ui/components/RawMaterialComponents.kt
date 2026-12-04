@@ -82,6 +82,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.OperationsCalculator
 import com.example.model.MaterialSector
 import com.example.model.PlantMaterialCatalog
@@ -909,6 +910,7 @@ fun RawMaterialProjectionCard(
             if (confirmDelete) {
                 AlertDialog(
                     onDismissRequest = { confirmDelete = false },
+                    properties = DialogProperties(dismissOnClickOutside = false),
                     title = { Text("Delete ${mat.name}?") },
                     text = {
                         Text(
@@ -1102,6 +1104,7 @@ fun RawMaterialAdjustStockDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = {
             Text(
                 text = if (isRestock) "Restock ${mat.name}" else "Log Usage • ${mat.name}",
@@ -1316,6 +1319,7 @@ fun RawMaterialEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = {
             Text(
                 text = if (existing == null) "Add Raw Material" else "Edit ${existing.name}",

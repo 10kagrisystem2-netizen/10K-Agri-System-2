@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.ExportFileFormat
 import com.example.domain.OperationsCalculator
 import com.example.domain.ReportExporter
@@ -891,6 +892,7 @@ fun ReportsScreen(
         var jsonInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showRestoreDialog = false },
+            properties = DialogProperties(dismissOnClickOutside = false),
             title = { Text("Restore JSON Backup") },
             text = {
                 OutlinedTextField(
@@ -919,6 +921,7 @@ fun ReportsScreen(
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
+            properties = DialogProperties(dismissOnClickOutside = false),
             title = { Text("Reset to Beginning Inventory?") },
             text = { Text("This replaces current SKUs, dispatches, orders, batches, and schedules with the default Beginning Inventory records for SAN ROQUE, PANDACAQUI, LA UNION QUAIL FEEDS, and SELECTA.") },
             confirmButton = {

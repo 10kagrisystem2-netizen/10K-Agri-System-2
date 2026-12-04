@@ -923,11 +923,71 @@ th {
   border-color: #f7c3be;
 }
 
+.bom-line-wrap {
+  display: grid;
+  gap: 3px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #ffffff;
+}
+
 .bom-line-row {
   display: grid;
   grid-template-columns: 1.5fr 0.7fr auto;
   gap: 8px;
   align-items: center;
+}
+
+.bom-line-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.bom-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.bom-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bom-summary-indicator {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--emerald-soft);
+  border: 1px solid #a7d4bc;
+}
+
+.bom-ind-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 10px;
+}
+
+.bom-ind-cell {
+  display: grid;
+  gap: 2px;
+}
+
+.bom-ind-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.bom-ind-sub {
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .action-cell {
@@ -1559,3 +1619,63 @@ th {
   height: auto;
   border-radius: 6px;
 }
+
+.modal.modal-wide {
+  max-width: 860px;
+}
+
+.sku-bulk-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 12px;
+}
+
+.sku-bulk-table-wrap {
+  max-height: 330px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.sku-bulk-table th,
+.sku-bulk-table td {
+  padding: 7px 6px;
+  vertical-align: top;
+}
+
+.sku-bulk-table input,
+.sku-bulk-table select {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+  font-family: inherit;
+  background: #ffffff;
+  color: var(--ink);
+}
+
+.sku-csv-dropzone {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1.5px dashed #93bfa8;
+  border-radius: 12px;
+  background: #f4faf6;
+}
+
+.sku-csv-preview-box {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px;
+  background: #ffffff;
+}
+

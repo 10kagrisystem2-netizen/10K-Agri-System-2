@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.OperationsCalculator
 import com.example.model.CustomerOrder
 import com.example.model.DispatchRecord
@@ -738,6 +739,7 @@ fun OrdersScreen(
         val neededBags = ceil(shortfallKg / bagWt).toLong().coerceAtLeast(1L)
         AlertDialog(
             onDismissRequest = { flaggedDispatchOrder = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = Icons.Filled.Warning,
@@ -809,6 +811,7 @@ fun OrdersScreen(
         val isCancelled = ord.status == OrderStatus.CANCELLED.label
         AlertDialog(
             onDismissRequest = { pendingEditOrder = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = if (isCancelled) Icons.Filled.Restore else Icons.Filled.Edit,
@@ -892,6 +895,7 @@ fun OrdersScreen(
     pendingCancelOrder?.let { ord ->
         AlertDialog(
             onDismissRequest = { pendingCancelOrder = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = Icons.Filled.Cancel,
@@ -932,6 +936,7 @@ fun OrdersScreen(
         }
         AlertDialog(
             onDismissRequest = { pendingRetrieveOrder = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = Icons.Filled.Restore,
@@ -967,6 +972,7 @@ fun OrdersScreen(
     pendingDeleteOrder?.let { ord ->
         AlertDialog(
             onDismissRequest = { pendingDeleteOrder = null },
+            properties = DialogProperties(dismissOnClickOutside = false),
             icon = {
                 Icon(
                     imageVector = Icons.Filled.Delete,
