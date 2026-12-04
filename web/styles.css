@@ -934,9 +934,13 @@ th {
 
 .bom-line-row {
   display: grid;
-  grid-template-columns: 1.5fr 0.7fr auto;
+  grid-template-columns: minmax(0, 1fr) 88px auto;
   gap: 8px;
   align-items: center;
+}
+
+.bom-line-select-col {
+  min-width: 0;
 }
 
 .bom-line-meta {

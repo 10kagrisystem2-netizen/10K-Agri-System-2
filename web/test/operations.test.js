@@ -65,6 +65,7 @@ import {
   computeSkuSummaries,
   displayProductNameForSection,
   extractPlantFromWorkspaceName,
+  filterUnifiedBomMaterials,
   findMatchingExistingSku,
   findMatchingInviteByCodeOrLink,
   formatBags,
@@ -1187,5 +1188,12 @@ test("buildUnifiedBomMaterialList merges existing, newly added, catalog, BOM his
   assert.equal(byLower.get("organic toxin binder plus")?.sourceLabel, "Previous BOM Material");
   // Also still includes remaining standard FEED_MATERIAL_CATALOG items
   assert.ok(unified.length >= 55);
+
+  const cornMatches = filterUnifiedBomMaterials(unified, "corn");
+  assert.ok(cornMatches.some((m) => m.name === "Whole Yellow Corn"));
+  const multiTermMatches = filterUnifiedBomMaterials(unified, "protein fishmeal");
+  assert.equal(multiTermMatches.length, 1);
+  assert.equal(multiTermMatches[0].name, "Imported Fishmeal 65%");
+  assert.equal(filterUnifiedBomMaterials(unified, "").length, unified.length);
 });
 

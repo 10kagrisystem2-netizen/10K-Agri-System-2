@@ -287,6 +287,26 @@ export function buildUnifiedBomMaterialList({
   });
 }
 
+export function filterUnifiedBomMaterials(unifiedMaterials = [], query = "") {
+  const list = Array.isArray(unifiedMaterials) ? unifiedMaterials : [];
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return list;
+  const terms = q.split(/\s+/).filter(Boolean);
+  return list.filter((m) => {
+    const haystack = [
+      m?.name,
+      m?.category,
+      m?.movementTag,
+      m?.sourceLabel,
+      m?.supplierName
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
+}
+
 export const WORKSPACE_ROLES = {
   Admin: {
     label: "Admin",

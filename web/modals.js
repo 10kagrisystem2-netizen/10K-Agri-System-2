@@ -15,19 +15,20 @@ import {
   buildSkuInventoryTsv,
   buildUnifiedBomMaterialList,
   computeSkuSummaries,
+  filterUnifiedBomMaterials,
   findMatchingExistingSku,
   formatKg,
   inferMaterialSector,
   inferMovementTag,
   parseBulkSkuCsv,
   todayIsoDate
-} from "./operations.js?v=20261203c";
+} from "./operations.js?v=20261204a";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261203c";
+} from "./snapshot.js?v=20261204a";
 
 export function escapeAttr(value) {
   return String(value ?? "")
@@ -1987,7 +1988,7 @@ export function openBomModal(state, existingBom, actions) {
           </div>
 
           <div id="bom-total-indicator" class="bom-summary-indicator"></div>
-          <div id="bom-lines-box" style="display:grid; gap:8px; margin-top:6px; max-height:280px; overflow-y:auto; padding-right:2px;"></div>
+          <div id="bom-lines-box" style="display:grid; gap:8px; margin-top:6px; max-height:340px; overflow-y:auto; padding-right:2px;"></div>
         </div>
         <div class="form-field">
           <label>Formula Notes</label>
@@ -2028,6 +2029,8 @@ export function openBomModal(state, existingBom, actions) {
       let pickerSource = "all"; // all | added | catalog | macro | micro
       let pickerQuery = "";
       const pickerSelectedLower = new Set();
+      let activeMatSearchIdx = null;
+      let activeMatSearchQuery = "";
 
       const appendUnifiedMaterial = (mat, pctOverride = null) => {
         if (!mat) return;
@@ -2227,10 +2230,100 @@ export function openBomModal(state, existingBom, actions) {
         `;
       };
 
+      const updateRowSearchPanel = (idx, autoSelectFirst = false) => {
+        const unifiedMaterials = getUnifiedMaterials();
+        const sel = linesBox.querySelector(`[data-bom-mat="${idx}"]`);
+        const searchInp = linesBox.querySelector(`[data-bom-mat-search-input="${idx}"]`);
+        const clearBtn = linesBox.querySelector(`[data-bom-mat-search-clear="${idx}"]`);
+        const countEl = linesBox.querySelector(`[data-bom-mat-match-count="${idx}"]`);
+        const resultsEl = linesBox.querySelector(`[data-bom-mat-search-results="${idx}"]`);
+        const metaEl = linesBox.querySelector(`[data-bom-meta="${idx}"]`);
+        if (!sel || !searchInp) return;
+
+        activeMatSearchQuery = searchInp.value || "";
+        const q = activeMatSearchQuery.trim();
+        const filtered = filterUnifiedBomMaterials(unifiedMaterials, q);
+
+        if (clearBtn) clearBtn.classList.toggle("hidden", !q);
+        if (countEl) {
+          countEl.textContent = q
+            ? `${filtered.length} / ${unifiedMaterials.length}`
+            : `${unifiedMaterials.length} items`;
+        }
+
+        const currentVal = String(sel.value || "").trim();
+        const keepCurrent =
+          !autoSelectFirst && filtered.some((m) => m.name.toLowerCase() === currentVal.toLowerCase());
+        const nextMat = keepCurrent
+          ? filtered.find((m) => m.name.toLowerCase() === currentVal.toLowerCase())
+          : filtered[0] || null;
+        const nextVal = nextMat?.name || "";
+
+        sel.innerHTML = filtered.length
+          ? matOptions(nextVal, filtered)
+          : `<option value="">No materials match "${escapeAttr(q)}"</option>`;
+
+        if (nextMat && nextVal.toLowerCase() !== currentVal.toLowerCase() && draftLines[idx]) {
+          sel.value = nextMat.name;
+          draftLines[idx].materialName = nextMat.name;
+          draftLines[idx].materialId = nextMat.id || "";
+          draftLines[idx].category = nextMat.category || RAW_CATEGORIES[0];
+          if (metaEl) {
+            const bKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
+            const reqKg = (Math.max(0, Number(draftLines[idx].inclusionPct || 0)) / 100) * bKg;
+            metaEl.textContent = `${nextMat.inInventory ? "On hand" : "Catalog"} ${formatKg(nextMat.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`;
+          }
+          updateTotal();
+        }
+
+        if (resultsEl) {
+          if (!filtered.length) {
+            resultsEl.innerHTML = `<div class="sku-search-empty">No materials match "${escapeAttr(q)}". Try "+ New Material" above.</div>`;
+          } else {
+            resultsEl.innerHTML = filtered
+              .slice(0, 60)
+              .map((m) => {
+                const isCur = m.name.toLowerCase() === String(sel.value || "").trim().toLowerCase();
+                const rightMeta = m.inInventory
+                  ? `On hand ${formatKg(m.currentStockKg)} kg`
+                  : m.sourceLabel;
+                return `
+                  <button type="button" class="sku-search-result-item ${isCur ? "active" : ""}" data-pick-bom-mat="${idx}" data-pick-mat-name="${escapeAttr(m.name)}">
+                    <span class="sku-res-name">${escapeAttr(m.name)}</span>
+                    <span class="sku-res-meta">${escapeAttr(m.movementTag)} • ${escapeAttr(rightMeta)}</span>
+                  </button>
+                `;
+              })
+              .join("");
+
+            resultsEl.querySelectorAll(`[data-pick-bom-mat="${idx}"]`).forEach((itemBtn) => {
+              itemBtn.onclick = () => {
+                const pickedName = itemBtn.dataset.pickMatName;
+                const mat = getUnifiedMaterials().find(
+                  (m) => m.name.toLowerCase() === String(pickedName || "").toLowerCase()
+                );
+                if (!mat || !draftLines[idx]) return;
+                draftLines[idx].materialName = mat.name;
+                draftLines[idx].materialId = mat.id || "";
+                draftLines[idx].category = mat.category || RAW_CATEGORIES[0];
+                activeMatSearchIdx = null;
+                activeMatSearchQuery = "";
+                renderLines();
+              };
+            });
+          }
+        }
+      };
+
       const renderLines = () => {
         const unifiedMaterials = getUnifiedMaterials();
         const unifiedByLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
         const batchBaseKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
+        if (activeMatSearchIdx !== null && activeMatSearchIdx >= draftLines.length) {
+          activeMatSearchIdx = null;
+          activeMatSearchQuery = "";
+        }
+
         linesBox.innerHTML = draftLines
           .map((l, idx) => {
             const pctVal = Math.max(0, Number(l.inclusionPct || 0));
@@ -2239,12 +2332,43 @@ export function openBomModal(state, existingBom, actions) {
             const stockTag = meta
               ? `${meta.inInventory ? "On hand" : "Catalog"} ${formatKg(meta.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`
               : `${formatKg(reqKg)} kg/run`;
+            const isSearchOpen = activeMatSearchIdx === idx;
             return `
-              <div class="bom-line-wrap">
+              <div class="bom-line-wrap" data-bom-row="${idx}">
                 <div class="bom-line-row">
-                  <select data-bom-mat="${idx}">${matOptions(l.materialName, unifiedMaterials)}</select>
+                  <div class="bom-line-select-col">
+                    <div class="sku-dropdown-row">
+                      <select data-bom-mat="${idx}">${matOptions(l.materialName, unifiedMaterials)}</select>
+                      <button
+                        type="button"
+                        class="btn btn-sm sku-search-toggle-btn ${isSearchOpen ? "active" : ""}"
+                        data-bom-mat-search-btn="${idx}"
+                        title="Search material"
+                        aria-label="Search material for row ${idx + 1}"
+                        aria-expanded="${isSearchOpen ? "true" : "false"}"
+                      >
+                        <span aria-hidden="true">🔍</span> Search
+                      </button>
+                    </div>
+                  </div>
                   <input data-bom-pct="${idx}" type="number" step="0.01" min="0" max="100" value="${escapeAttr(l.inclusionPct)}" />
                   <button type="button" class="btn btn-danger btn-sm" data-bom-del="${idx}" ${draftLines.length <= 1 ? "disabled" : ""}>×</button>
+                </div>
+                <div id="bom-mat-search-box-${idx}" class="sku-search-panel ${isSearchOpen ? "" : "hidden"}" data-bom-mat-search-box="${idx}">
+                  <div class="sku-search-input-row">
+                    <input
+                      type="search"
+                      id="bom-mat-search-input-${idx}"
+                      data-bom-mat-search-input="${idx}"
+                      class="sku-search-input"
+                      placeholder="Search existing, added, or catalog material..."
+                      value="${isSearchOpen ? escapeAttr(activeMatSearchQuery) : ""}"
+                      autocomplete="off"
+                    />
+                    <span data-bom-mat-match-count="${idx}" class="sku-match-count">${unifiedMaterials.length} items</span>
+                    <button type="button" data-bom-mat-search-clear="${idx}" class="btn btn-sm sku-search-clear-btn ${isSearchOpen && activeMatSearchQuery ? "" : "hidden"}">Clear</button>
+                  </div>
+                  <div data-bom-mat-search-results="${idx}" class="sku-search-results"></div>
                 </div>
                 <div class="bom-line-meta" data-bom-meta="${idx}">${escapeAttr(stockTag)}</div>
               </div>
@@ -2260,9 +2384,69 @@ export function openBomModal(state, existingBom, actions) {
             draftLines[i].materialName = sel.value;
             draftLines[i].materialId = meta?.id || "";
             draftLines[i].category = meta?.category || RAW_CATEGORIES[0];
+            if (activeMatSearchIdx === i) {
+              activeMatSearchIdx = null;
+              activeMatSearchQuery = "";
+            }
             renderLines();
           };
         });
+
+        linesBox.querySelectorAll("[data-bom-mat-search-btn]").forEach((btn) => {
+          btn.onclick = () => {
+            const i = Number(btn.dataset.bomMatSearchBtn);
+            if (activeMatSearchIdx === i) {
+              activeMatSearchIdx = null;
+              activeMatSearchQuery = "";
+              renderLines();
+            } else {
+              activeMatSearchIdx = i;
+              activeMatSearchQuery = "";
+              renderLines();
+              const rowEl = linesBox.querySelector(`[data-bom-row="${i}"]`);
+              rowEl?.scrollIntoView({ block: "nearest" });
+              const inp = linesBox.querySelector(`[data-bom-mat-search-input="${i}"]`);
+              inp?.focus();
+              inp?.select();
+            }
+          };
+        });
+
+        linesBox.querySelectorAll("[data-bom-mat-search-input]").forEach((inp) => {
+          const i = Number(inp.dataset.bomMatSearchInput);
+          inp.oninput = () => updateRowSearchPanel(i, true);
+          inp.onkeydown = (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              updateRowSearchPanel(i, true);
+              const sel = linesBox.querySelector(`[data-bom-mat="${i}"]`);
+              if (sel?.value) {
+                activeMatSearchIdx = null;
+                activeMatSearchQuery = "";
+                renderLines();
+              }
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              activeMatSearchIdx = null;
+              activeMatSearchQuery = "";
+              renderLines();
+            }
+          };
+        });
+
+        linesBox.querySelectorAll("[data-bom-mat-search-clear]").forEach((btn) => {
+          btn.onclick = () => {
+            const i = Number(btn.dataset.bomMatSearchClear);
+            const inp = linesBox.querySelector(`[data-bom-mat-search-input="${i}"]`);
+            if (inp) {
+              inp.value = "";
+              activeMatSearchQuery = "";
+              updateRowSearchPanel(i, false);
+              inp.focus();
+            }
+          };
+        });
+
         linesBox.querySelectorAll("[data-bom-pct]").forEach((inp) => {
           inp.oninput = () => {
             const i = Number(inp.dataset.bomPct);
@@ -2280,14 +2464,26 @@ export function openBomModal(state, existingBom, actions) {
             updateTotal();
           };
         });
+
         linesBox.querySelectorAll("[data-bom-del]").forEach((btn) => {
           btn.onclick = () => {
             if (draftLines.length > 1) {
-              draftLines.splice(Number(btn.dataset.bomDel), 1);
+              const delIdx = Number(btn.dataset.bomDel);
+              draftLines.splice(delIdx, 1);
+              if (activeMatSearchIdx === delIdx) {
+                activeMatSearchIdx = null;
+                activeMatSearchQuery = "";
+              } else if (activeMatSearchIdx !== null && activeMatSearchIdx > delIdx) {
+                activeMatSearchIdx -= 1;
+              }
               renderLines();
             }
           };
         });
+
+        if (activeMatSearchIdx !== null) {
+          updateRowSearchPanel(activeMatSearchIdx, false);
+        }
         updateTotal();
         renderPicker();
       };
