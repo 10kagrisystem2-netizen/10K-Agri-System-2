@@ -77,6 +77,7 @@ import {
   buildSettingsCreatePayload,
   buildSettingsUpdatePayload,
   buildSkuCreatePayload,
+  buildSkuInventoryXlsHtml,
   buildSkuUpdatePayload,
   buildWebInviteLink,
   buildWorkspaceInviteCode,
@@ -105,12 +106,12 @@ import {
   resolveWorkspaceSelection,
   resolvedDispatchStatus,
   todayIsoDate
-} from "./operations.js?v=20261203a";
+} from "./operations.js?v=20261203b";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261203a";
+} from "./snapshot.js?v=20261203b";
 import {
   escapeHtml,
   formatNum,
@@ -129,7 +130,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261203a";
+} from "./views.js?v=20261203b";
 import {
   closeModal,
   openAdjustRawModal,
@@ -152,8 +153,9 @@ import {
   openRestoreJsonModal,
   openScheduleModal,
   openSelectiveResetModal,
-  openSkuModal
-} from "./modals.js?v=20261203a";
+  openSkuModal,
+  openSkuTemplateModal
+} from "./modals.js?v=20261203b";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -2011,6 +2013,30 @@ const modalActions = {
     downloadFile(filename, content, mimeType);
   },
 
+  async copyTextToClipboard(text, successMsg = "Copied to clipboard.") {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const tmp = document.createElement("textarea");
+        tmp.value = text;
+        tmp.style.position = "fixed";
+        tmp.style.opacity = "0";
+        document.body.appendChild(tmp);
+        tmp.select();
+        document.execCommand("copy");
+        document.body.removeChild(tmp);
+      }
+      showToast(successMsg);
+    } catch (_) {
+      showToast("Copy blocked by browser — select text from preview and press Ctrl+C.");
+    }
+  },
+
+  showToast(msg) {
+    showToast(msg);
+  },
+
   async saveBulkSkus(rows = [], { duplicateMode = "skip", sourceLabel = "Bulk Added SKUs" } = {}) {
     const ownerId = state.activeWorkspaceOwnerId;
     if (!ownerId) {
@@ -3054,7 +3080,32 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
   if (addMultiSkuBtn) addMultiSkuBtn.onclick = () => openMultiSkuModal(state, modalActions);
 
   const importSkuCsvBtn = document.getElementById("import-sku-csv-btn");
-  if (importSkuCsvBtn) importSkuCsvBtn.onclick = () => openImportSkuCsvModal(state, modalActions);
+  if (importSkuCsvBtn) importSkuCsvBtn.onclick = () => openImportSkuCsvModal(state, modalActions, "csv");
+
+  const importSkuXlsBtn = document.getElementById("import-sku-xls-btn");
+  if (importSkuXlsBtn) importSkuXlsBtn.onclick = () => openImportSkuCsvModal(state, modalActions, "xls");
+
+  const downloadSkuTplBtn = document.getElementById("download-sku-template-btn");
+  if (downloadSkuTplBtn) downloadSkuTplBtn.onclick = () => openSkuTemplateModal(state, modalActions);
+
+  const exportSkuXlsBtn = document.getElementById("export-sku-xls-btn");
+  if (exportSkuXlsBtn) {
+    exportSkuXlsBtn.onclick = () => {
+      const targetSummaries =
+        state.sectionFilter && state.sectionFilter !== "ALL"
+          ? summaries.filter((s) => s.sku?.section === state.sectionFilter)
+          : summaries;
+      const dateStr = todayIsoDate();
+      const xlsHtml = buildSkuInventoryXlsHtml(targetSummaries, state.sectionFilter || "ALL", dateStr);
+      downloadFile(`feedmill_inventory_${dateStr}.xls`, xlsHtml, "application/vnd.ms-excel");
+      logBreadcrumb({
+        category: "Inventory",
+        action: "Exported Finished Goods XLS",
+        details: `${targetSummaries.length} SKUs (${state.sectionFilter || "ALL"})`,
+        severity: "Info"
+      });
+    };
+  }
 
   const invSec = document.getElementById("inv-section-filter");
   if (invSec) invSec.onchange = () => { setActivePlantFilter(invSec.value); render(); };

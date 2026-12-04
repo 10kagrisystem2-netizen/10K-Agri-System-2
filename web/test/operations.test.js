@@ -47,6 +47,11 @@ import {
   buildSettingsCreatePayload,
   buildSkuCreatePayload,
   buildSkuImportCsvTemplate,
+  buildSkuImportTemplateHeadersTsv,
+  buildSkuImportTemplateTsv,
+  buildSkuImportTemplateXls,
+  buildSkuInventoryTsv,
+  buildSkuInventoryXlsHtml,
   buildSkuUpdatePayload,
   buildWebInviteLink,
   buildWorkspaceInviteCode,
@@ -71,7 +76,9 @@ import {
   parseBulkBatchRows,
   parseBulkSkuCsv,
   parseCsvTable,
+  parseHtmlTableToRows,
   parseInviteQueryParams,
+  parseSpreadsheetXmlTable,
   resolvePlantSectionInput,
   resolveWorkspaceSelection,
   wrapTextLines
@@ -1038,4 +1045,85 @@ test("buildSkuImportCsvTemplate and resolvePlantSectionInput round-trip cleanly"
   assert.equal(parsed.rows.length, 3);
   assert.equal(parsed.rows[0].productName, "10K HOG STARTER PELLET");
   assert.equal(parsed.rows[2].section, "LA UNION QUAIL FEEDS");
+});
+
+test("buildSkuImportTemplateXls, buildSkuImportTemplateTsv, and buildSkuInventoryXlsHtml round-trip via parseBulkSkuCsv", () => {
+  const xlsTpl = buildSkuImportTemplateXls();
+  assert.match(xlsTpl, /<table/i);
+  const parsedTplXls = parseBulkSkuCsv(xlsTpl);
+  assert.equal(parsedTplXls.errors.length, 0);
+  assert.equal(parsedTplXls.rows.length, 3);
+  assert.equal(parsedTplXls.rows[1].productName, "10K BROILER GROWER CRUMBLE");
+  assert.equal(parsedTplXls.rows[1].section, "PANDACAQUI");
+
+  const tsvClip = buildSkuImportTemplateTsv();
+  const parsedClip = parseBulkSkuCsv(tsvClip);
+  assert.equal(parsedClip.errors.length, 0);
+  assert.equal(parsedClip.rows.length, 3);
+  assert.equal(buildSkuImportTemplateHeadersTsv().split("\t").length, 7);
+
+  const sampleSummaries = [
+    {
+      sku: {
+        productName: "10K DUCK & LAYER",
+        section: "SAN ROQUE",
+        standardBagWeightKg: 50,
+        openingStockKg: 2500,
+        safetyBufferPct: 20,
+        targetRecoveryPct: 99,
+        defaultRemarks: "PELLETING"
+      },
+      availableBags: 50,
+      availableStockKg: 2500,
+      openOrdersKg: 500,
+      netProductionNeededKg: 0,
+      daysOfCover: 12.5,
+      status: "Healthy"
+    }
+  ];
+  const exportedXls = buildSkuInventoryXlsHtml(sampleSummaries, "SAN ROQUE", "2026-12-03");
+  const parsedExport = parseBulkSkuCsv(exportedXls);
+  assert.equal(parsedExport.errors.length, 0);
+  assert.equal(parsedExport.rows.length, 1);
+  assert.equal(parsedExport.rows[0].productName, "10K DUCK & LAYER");
+  assert.equal(parsedExport.rows[0].standardBagWeightKg, 50);
+  assert.equal(parsedExport.rows[0].openingStockKg, 2500);
+  assert.equal(parsedExport.rows[0].safetyBufferPct, 20);
+
+  const exportedTsv = buildSkuInventoryTsv(sampleSummaries);
+  const parsedTsv = parseBulkSkuCsv(exportedTsv);
+  assert.equal(parsedTsv.rows.length, 1);
+  assert.equal(parsedTsv.rows[0].productName, "10K DUCK & LAYER");
+});
+
+test("parseBulkSkuCsv parses Excel SpreadsheetML 2003 XML (.xls) with ss:Index sparse cells", () => {
+  const spreadsheetXml = `<?xml version="1.0"?>
+    <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+      <Worksheet ss:Name="SKUs">
+        <Table>
+          <Row>
+            <Cell><Data ss:Type="String">Product Name</Data></Cell>
+            <Cell><Data ss:Type="String">Section</Data></Cell>
+            <Cell><Data ss:Type="String">Bag Weight (kg)</Data></Cell>
+            <Cell><Data ss:Type="String">Opening Stock (kg)</Data></Cell>
+            <Cell><Data ss:Type="String">Default Remarks</Data></Cell>
+          </Row>
+          <Row>
+            <Cell><Data ss:Type="String">XML STARTER MASH</Data></Cell>
+            <Cell><Data ss:Type="String">SELECTA</Data></Cell>
+            <Cell><Data ss:Type="Number">25</Data></Cell>
+            <Cell ss:Index="5"><Data ss:Type="String">CRUMBLER</Data></Cell>
+          </Row>
+        </Table>
+      </Worksheet>
+    </Workbook>`;
+
+  const parsed = parseBulkSkuCsv(spreadsheetXml);
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.rows.length, 1);
+  assert.equal(parsed.rows[0].productName, "XML STARTER MASH");
+  assert.equal(parsed.rows[0].section, "SELECTA");
+  assert.equal(parsed.rows[0].standardBagWeightKg, 25);
+  assert.equal(parsed.rows[0].openingStockKg, 0);
+  assert.equal(parsed.rows[0].defaultRemarks, "CRUMBLER");
 });

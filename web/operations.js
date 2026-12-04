@@ -2047,8 +2047,115 @@ function splitCsvRow(line, delimiter = ",") {
   return cells;
 }
 
+function decodeMarkupEntities(text) {
+  return String(text || "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, code) => {
+      const n = Number(code);
+      return Number.isFinite(n) ? String.fromCharCode(n) : _;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const n = parseInt(hex, 16);
+      return Number.isFinite(n) ? String.fromCharCode(n) : _;
+    });
+}
+
+function escapeMarkupCell(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function parseSpreadsheetXmlTable(rawText) {
+  const text = String(rawText || "").replace(/^\uFEFF/, "");
+  const rows = [];
+  const rowMatches = text.match(/<(?:[a-z0-9_-]+:)?Row\b[^>]*>[\s\S]*?<\/(?:[a-z0-9_-]+:)?Row>/gi) || [];
+  for (const rowXml of rowMatches) {
+    const cells = [];
+    const cellRegex = /<(?:[a-z0-9_-]+:)?Cell\b([^>]*)>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?Cell>/gi;
+    let match;
+    let colIdx = 0;
+    while ((match = cellRegex.exec(rowXml)) !== null) {
+      const attrs = match[1] || "";
+      const body = match[2] || "";
+      const indexAttr = attrs.match(/(?:ss:)?Index\s*=\s*["'](\d+)["']/i);
+      if (indexAttr) {
+        const targetIdx = Math.max(0, Number(indexAttr[1]) - 1);
+        while (colIdx < targetIdx) {
+          cells.push("");
+          colIdx += 1;
+        }
+      }
+      const dataMatch = body.match(/<(?:[a-z0-9_-]+:)?Data\b[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?Data>/i);
+      const rawCell = dataMatch ? dataMatch[1] : body.replace(/<[^>]+>/g, " ");
+      cells.push(decodeMarkupEntities(rawCell.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim());
+      colIdx += 1;
+    }
+    if (cells.some((c) => c.length > 0)) {
+      rows.push(cells);
+    }
+  }
+  return rows;
+}
+
+export function parseHtmlTableToRows(rawText) {
+  const text = String(rawText || "").replace(/^\uFEFF/, "");
+  const tableMatches = text.match(/<table\b[^>]*>[\s\S]*?<\/table>/gi) || [text];
+  const parsedTables = tableMatches.map((tableHtml) => {
+    const rows = [];
+    const trMatches = tableHtml.match(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi) || [];
+    for (const tr of trMatches) {
+      const cells = [];
+      const cellRegex = /<(?:th|td)\b[^>]*>([\s\S]*?)<\/(?:th|td)>/gi;
+      let match;
+      while ((match = cellRegex.exec(tr)) !== null) {
+        const cleaned = decodeMarkupEntities(
+          String(match[1] || "")
+            .replace(/<br\s*\/?>/gi, " ")
+            .replace(/<[^>]+>/g, " ")
+        )
+          .replace(/\s+/g, " ")
+          .trim();
+        cells.push(cleaned);
+      }
+      if (cells.some((c) => c.length > 0)) {
+        rows.push(cells);
+      }
+    }
+    return rows;
+  });
+
+  const nonEmpty = parsedTables.filter((t) => t.length > 0);
+  if (!nonEmpty.length) return [];
+  const preferred = nonEmpty.find((t) =>
+    t[0]?.some((cell) => /product|sku/i.test(cell))
+  );
+  if (preferred) return preferred;
+  return nonEmpty.sort((a, b) => b.length - a.length)[0];
+}
+
 export function parseCsvTable(rawText) {
   const cleaned = String(rawText || "").replace(/^\uFEFF/, "");
+  if (
+    /<(?:[a-z0-9_-]+:)?Workbook\b/i.test(cleaned) ||
+    (/<(?:[a-z0-9_-]+:)?Row\b/i.test(cleaned) && /<(?:[a-z0-9_-]+:)?Cell\b/i.test(cleaned))
+  ) {
+    const xmlRows = parseSpreadsheetXmlTable(cleaned);
+    if (xmlRows.length) return xmlRows;
+  }
+  if (/<table\b/i.test(cleaned) && /<tr\b/i.test(cleaned)) {
+    const htmlRows = parseHtmlTableToRows(cleaned);
+    if (htmlRows.length) return htmlRows;
+  }
+
   const lines = [];
   let current = "";
   let inQuotes = false;
@@ -2303,23 +2410,136 @@ export function parseBulkSkuCsv(rawText, options = {}) {
   return { rows, errors, duplicateCount };
 }
 
+export const SKU_IMPORT_TEMPLATE_HEADERS = [
+  "Product Name",
+  "Section",
+  "Bag Weight (kg)",
+  "Opening Stock (kg)",
+  "Safety Buffer (%)",
+  "Target Recovery (%)",
+  "Default Remarks"
+];
+
+export const SKU_IMPORT_TEMPLATE_SAMPLE_ROWS = [
+  ["10K HOG STARTER PELLET", "SAN ROQUE", "25", "1500", "15", "99.5", "PELLETING"],
+  ["10K BROILER GROWER CRUMBLE", "PANDACAQUI", "25", "2000", "15", "99.5", "CRUMBLER"],
+  ["10K QUAIL LAYER MASH", "LA UNION QUAIL FEEDS", "50", "1000", "15", "99.0", "MIXING/CONVEYOR"]
+];
+
 export function buildSkuImportCsvTemplate() {
-  return buildCsvReport(
-    [
-      "Product Name",
-      "Section",
-      "Bag Weight (kg)",
-      "Opening Stock (kg)",
-      "Safety Buffer (%)",
-      "Target Recovery (%)",
-      "Default Remarks"
-    ],
-    [
-      ["10K HOG STARTER PELLET", "SAN ROQUE", "25", "1500", "15", "99.5", "PELLETING"],
-      ["10K BROILER GROWER CRUMBLE", "PANDACAQUI", "25", "2000", "15", "99.5", "CRUMBLER"],
-      ["10K QUAIL LAYER MASH", "LA UNION QUAIL FEEDS", "50", "1000", "15", "99.0", "MIXING/CONVEYOR"]
-    ]
-  );
+  return buildCsvReport(SKU_IMPORT_TEMPLATE_HEADERS, SKU_IMPORT_TEMPLATE_SAMPLE_ROWS);
+}
+
+export function buildSkuImportTemplateHeadersTsv() {
+  return SKU_IMPORT_TEMPLATE_HEADERS.join("\t");
+}
+
+export function buildSkuImportTemplateTsv() {
+  return [SKU_IMPORT_TEMPLATE_HEADERS, ...SKU_IMPORT_TEMPLATE_SAMPLE_ROWS]
+    .map((row) => row.map((cell) => String(cell ?? "").replace(/[\t\r\n]+/g, " ")).join("\t"))
+    .join("\n");
+}
+
+export function buildSkuImportTemplateXls() {
+  const thHtml = SKU_IMPORT_TEMPLATE_HEADERS.map(
+    (h) => `<th style="background:#0f5132;color:#ffffff;font-weight:bold;">${escapeMarkupCell(h)}</th>`
+  ).join("");
+  const bodyHtml = SKU_IMPORT_TEMPLATE_SAMPLE_ROWS.map(
+    (row) =>
+      `<tr>${row
+        .map((cell, idx) =>
+          idx <= 1 || idx === 6
+            ? `<td style="mso-number-format:'\\@';">${escapeMarkupCell(cell)}</td>`
+            : `<td>${escapeMarkupCell(cell)}</td>`
+        )
+        .join("")}</tr>`
+  ).join("");
+  return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"/></head><body><h2>10K AGRI FEEDS • FINISHED GOODS SKU IMPORT TEMPLATE</h2><p>Valid Sections: SAN ROQUE, PANDACAQUI, LA UNION QUAIL FEEDS, SELECTA. Fill or copy rows below, then Import XLS/CSV or paste directly.</p><table border="1" cellspacing="0" cellpadding="6"><thead><tr>${thHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></body></html>`;
+}
+
+export function buildSkuInventoryTsv(summaries = []) {
+  const headers = [
+    "Product Name",
+    "Section",
+    "Bag Weight (kg)",
+    "Opening Stock (kg)",
+    "Available Bags",
+    "Available Kg",
+    "Open Orders Kg",
+    "Need Kg",
+    "Cover Days",
+    "Safety Buffer (%)",
+    "Target Recovery (%)",
+    "Default Remarks",
+    "Status"
+  ];
+  const rows = summaries.map((s) => [
+    s.sku?.productName || "",
+    s.sku?.section || "",
+    Number(s.sku?.standardBagWeightKg || 25).toFixed(2).replace(/\.00$/, ""),
+    Number(s.sku?.openingStockKg || 0).toFixed(2).replace(/\.00$/, ""),
+    Number(s.availableBags || 0).toFixed(1),
+    Number(s.availableStockKg || 0).toFixed(1),
+    Number(s.openOrdersKg || 0).toFixed(1),
+    Number(s.netProductionNeededKg || 0).toFixed(1),
+    Number.isFinite(s.daysOfCover) ? Number(s.daysOfCover).toFixed(1) : "Inf",
+    Number(s.sku?.safetyBufferPct ?? 15).toFixed(1).replace(/\.0$/, ""),
+    Number(s.sku?.targetRecoveryPct ?? 99.5).toFixed(1).replace(/\.0$/, ""),
+    s.sku?.defaultRemarks || "MIXING/CONVEYOR",
+    s.status || "Healthy"
+  ]);
+  return [headers, ...rows]
+    .map((row) => row.map((cell) => String(cell ?? "").replace(/[\t\r\n]+/g, " ")).join("\t"))
+    .join("\n");
+}
+
+export function buildSkuInventoryXlsHtml(summaries = [], sectionFilter = "ALL", exportDate = "") {
+  const headers = [
+    "Product Name",
+    "Section",
+    "Bag Weight (kg)",
+    "Opening Stock (kg)",
+    "Available Bags",
+    "Available Kg",
+    "Open Orders Kg",
+    "Need Kg",
+    "Cover Days",
+    "Safety Buffer (%)",
+    "Target Recovery (%)",
+    "Default Remarks",
+    "Status"
+  ];
+  const thHtml = headers
+    .map((h) => `<th style="background:#0f5132;color:#ffffff;font-weight:bold;">${escapeMarkupCell(h)}</th>`)
+    .join("");
+  const rowsHtml = summaries
+    .map((s) => {
+      const cells = [
+        { v: s.sku?.productName || "", text: true },
+        { v: s.sku?.section || "", text: true },
+        { v: Number(s.sku?.standardBagWeightKg || 25).toFixed(2) },
+        { v: Number(s.sku?.openingStockKg || 0).toFixed(2) },
+        { v: Number(s.availableBags || 0).toFixed(1) },
+        { v: Number(s.availableStockKg || 0).toFixed(1) },
+        { v: Number(s.openOrdersKg || 0).toFixed(1) },
+        { v: Number(s.netProductionNeededKg || 0).toFixed(1) },
+        { v: Number.isFinite(s.daysOfCover) ? Number(s.daysOfCover).toFixed(1) : "Inf", text: !Number.isFinite(s.daysOfCover) },
+        { v: Number(s.sku?.safetyBufferPct ?? 15).toFixed(1) },
+        { v: Number(s.sku?.targetRecoveryPct ?? 99.5).toFixed(1) },
+        { v: s.sku?.defaultRemarks || "MIXING/CONVEYOR", text: true },
+        { v: s.status || "Healthy", text: true }
+      ];
+      return `<tr>${cells
+        .map((c) =>
+          c.text
+            ? `<td style="mso-number-format:'\\@';">${escapeMarkupCell(c.v)}</td>`
+            : `<td>${escapeMarkupCell(c.v)}</td>`
+        )
+        .join("")}</tr>`;
+    })
+    .join("");
+
+  return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"/></head><body><h2>10K AGRI FEEDS • FINISHED GOODS &amp; SKU STOCK${exportDate ? ` (${escapeMarkupCell(exportDate)})` : ""}</h2><p>Plant Filter: ${escapeMarkupCell(sectionFilter || "ALL")} | SKUs: ${summaries.length}</p><table border="1" cellspacing="0" cellpadding="6"><thead><tr>${thHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
 }
 
 function escapeCsvCell(value) {

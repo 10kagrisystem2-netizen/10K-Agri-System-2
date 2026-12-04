@@ -9,19 +9,24 @@ import {
   buildGmailWebComposeUrl,
   buildMailtoUrl,
   buildSkuImportCsvTemplate,
+  buildSkuImportTemplateHeadersTsv,
+  buildSkuImportTemplateTsv,
+  buildSkuImportTemplateXls,
+  buildSkuInventoryTsv,
+  computeSkuSummaries,
   findMatchingExistingSku,
   formatKg,
   inferMaterialSector,
   inferMovementTag,
   parseBulkSkuCsv,
   todayIsoDate
-} from "./operations.js?v=20261203a";
+} from "./operations.js?v=20261203b";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261203a";
+} from "./snapshot.js?v=20261203b";
 
 export function escapeAttr(value) {
   return String(value ?? "")
@@ -367,8 +372,21 @@ export function openMultiSkuModal(state, actions) {
             <button type="button" id="multi-sku-apply-defaults-btn" class="btn btn-sm">Apply Defaults to All</button>
             <button type="button" id="multi-sku-add-row-btn" class="btn btn-sm">+ Add Row</button>
             <button type="button" id="multi-sku-add-5-btn" class="btn btn-sm">+ 5 Rows</button>
-            <button type="button" id="multi-sku-switch-csv-btn" class="btn btn-sm">Import CSV Instead</button>
+            <button type="button" id="multi-sku-paste-clip-btn" class="btn btn-sm">Paste Clip</button>
+            <button type="button" id="multi-sku-template-btn" class="btn btn-sm">Template</button>
+            <button type="button" id="multi-sku-switch-csv-btn" class="btn btn-sm">Import XLS / CSV</button>
           </div>
+        </div>
+
+        <div id="multi-sku-paste-box" class="sku-csv-dropzone hidden" style="padding:10px 12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:12px;">Paste Excel / Google Sheets / CSV Rows</strong>
+            <div class="bom-toolbar-actions">
+              <button type="button" id="multi-sku-paste-apply-btn" class="btn btn-primary btn-sm">Load into Grid</button>
+              <button type="button" id="multi-sku-paste-close-btn" class="btn btn-sm">Hide</button>
+            </div>
+          </div>
+          <textarea id="multi-sku-paste-textarea" rows="3" placeholder="Paste rows copied from Excel, Google Sheets, or the SKU Template here..." style="font-family:monospace; font-size:12px; width:100%;"></textarea>
         </div>
 
         <div id="multi-sku-summary" class="bom-summary-indicator" style="margin-top:0;"></div>
@@ -591,8 +609,73 @@ export function openMultiSkuModal(state, actions) {
         renderRows();
       };
 
+      const pasteBox = root.querySelector("#multi-sku-paste-box");
+      const pasteArea = root.querySelector("#multi-sku-paste-textarea");
+      const applyClipTextToGrid = (rawClip) => {
+        const parsed = parseBulkSkuCsv(rawClip, {
+          defaultSection: defSecEl.value,
+          defaultBagWeightKg: Math.max(0.1, Number(defBagEl.value || 25) || 25),
+          existingSkus: state.skus || []
+        });
+        if (!parsed.rows.length) {
+          actions.showToast?.("No valid SKU rows found in pasted clip.");
+          return false;
+        }
+        // Drop trailing untouched blank rows before appending pasted rows
+        while (
+          draftRows.length > 0 &&
+          !String(draftRows[draftRows.length - 1].productName || "").trim()
+        ) {
+          draftRows.pop();
+        }
+        parsed.rows.forEach((r) => {
+          draftRows.push({
+            productName: r.productName,
+            section: r.section,
+            standardBagWeightKg: r.standardBagWeightKg,
+            openingStockKg: r.openingStockKg,
+            safetyBufferPct: r.safetyBufferPct,
+            targetRecoveryPct: r.targetRecoveryPct,
+            defaultRemarks: r.defaultRemarks
+          });
+        });
+        renderRows();
+        pasteBox.classList.add("hidden");
+        pasteArea.value = "";
+        actions.showToast?.(`Loaded ${parsed.rows.length} SKU row(s) into grid.`);
+        return true;
+      };
+
+      root.querySelector("#multi-sku-paste-clip-btn").onclick = async () => {
+        if (navigator.clipboard?.readText) {
+          try {
+            const clip = await navigator.clipboard.readText();
+            if (clip && clip.trim()) {
+              pasteArea.value = clip;
+              if (applyClipTextToGrid(clip)) return;
+            }
+          } catch (_) {
+            // Fall back to inline paste textarea
+          }
+        }
+        pasteBox.classList.toggle("hidden");
+        if (!pasteBox.classList.contains("hidden")) pasteArea.focus();
+      };
+
+      root.querySelector("#multi-sku-paste-apply-btn").onclick = () => {
+        applyClipTextToGrid(pasteArea.value);
+      };
+
+      root.querySelector("#multi-sku-paste-close-btn").onclick = () => {
+        pasteBox.classList.add("hidden");
+      };
+
+      root.querySelector("#multi-sku-template-btn").onclick = () => {
+        openSkuTemplateModal(state, actions);
+      };
+
       root.querySelector("#multi-sku-switch-csv-btn").onclick = () => {
-        openImportSkuCsvModal(state, actions);
+        openImportSkuCsvModal(state, actions, "xls");
       };
 
       root.querySelector("#multi-sku-cancel-btn").onclick = closeModal;
@@ -607,30 +690,191 @@ export function openMultiSkuModal(state, actions) {
   );
 }
 
-export function openImportSkuCsvModal(state, actions) {
+let cachedSheetJsModule = null;
+async function loadSheetJsModule() {
+  if (cachedSheetJsModule) return cachedSheetJsModule;
+  const cdnUrls = [
+    "https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs",
+    "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm"
+  ];
+  for (const url of cdnUrls) {
+    try {
+      const mod = await import(url);
+      if (mod?.read && mod?.utils?.sheet_to_csv) {
+        cachedSheetJsModule = mod;
+        return mod;
+      }
+    } catch (_) {
+      // Try next CDN fallback
+    }
+  }
+  return null;
+}
+
+async function readSpreadsheetFileAsText(file) {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const isOle2BinaryXls =
+    bytes.length >= 4 &&
+    bytes[0] === 0xd0 &&
+    bytes[1] === 0xcf &&
+    bytes[2] === 0x11 &&
+    bytes[3] === 0xe0;
+  const isZipXlsx =
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07);
+
+  if (isOle2BinaryXls || isZipXlsx) {
+    const XLSX = await loadSheetJsModule();
+    if (!XLSX) {
+      throw new Error(
+        "Binary .xls/.xlsx parser could not load offline. Please copy cells in Excel and paste them into the text box below, or save as CSV / XML Spreadsheet."
+      );
+    }
+    const workbook = XLSX.read(buf, { type: "array" });
+    const firstSheetName = workbook.SheetNames?.[0];
+    if (!firstSheetName) {
+      throw new Error("The selected Excel workbook has no worksheets.");
+    }
+    return XLSX.utils.sheet_to_csv(workbook.Sheets[firstSheetName]);
+  }
+
+  // Handle UTF-16 LE / BE text exports from older Excel versions
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(bytes);
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder("utf-16be").decode(bytes);
+  }
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+export function openSkuTemplateModal(state, actions) {
+  const fullClip = buildSkuImportTemplateTsv();
+  const headersOnlyClip = buildSkuImportTemplateHeadersTsv();
+  const liveSummaries = computeSkuSummaries(state);
+  const liveClip = buildSkuInventoryTsv(liveSummaries);
+
+  openModal(
+    "SKU Template & Copy-Paste Clips",
+    `
+      <div class="form-grid">
+        <div class="sku-csv-dropzone">
+          <div style="display:grid; gap:4px;">
+            <strong style="font-size:13px;">Download Template File</strong>
+            <div style="font-size:12px; color:var(--muted); line-height:1.45;">
+              Download an Excel-ready <code>.xls</code> or <code>.csv</code> template, edit your feed SKUs, then upload via <strong>Import XLS</strong> or <strong>Import CSV</strong>.
+            </div>
+          </div>
+          <div class="bom-toolbar-actions">
+            <button type="button" id="tpl-dl-xls-btn" class="btn btn-primary btn-sm">Download XLS Template</button>
+            <button type="button" id="tpl-dl-csv-btn" class="btn btn-sm">Download CSV Template</button>
+          </div>
+        </div>
+
+        <div class="sku-csv-dropzone" style="background:#f8fafc; border-color:var(--border);">
+          <div style="display:grid; gap:4px;">
+            <strong style="font-size:13px;">Easy Copy &amp; Paste Clips (Excel / Google Sheets / Grid)</strong>
+            <div style="font-size:12px; color:var(--muted); line-height:1.45;">
+              One click copies tab-separated columns ready to paste into Excel, Google Sheets, <strong>Import XLS / CSV</strong>, or <strong>+ Add Multiple SKUs</strong>.
+            </div>
+          </div>
+          <div class="bom-toolbar-actions">
+            <button type="button" id="tpl-copy-full-btn" class="btn btn-sm">Copy Template Clip (Headers + 3 Rows)</button>
+            <button type="button" id="tpl-copy-headers-btn" class="btn btn-sm">Copy Headers Only</button>
+            <button type="button" id="tpl-copy-live-btn" class="btn btn-sm" ${liveSummaries.length ? "" : "disabled"}>Copy Live Stock (${liveSummaries.length} SKUs)</button>
+          </div>
+          <div class="form-field" style="margin-top:4px;">
+            <label for="tpl-clip-preview">Tab-Separated Clip Preview</label>
+            <textarea id="tpl-clip-preview" rows="5" readonly style="font-family:monospace; font-size:12px; background:#ffffff;">${escapeAttr(fullClip)}</textarea>
+          </div>
+          <div style="font-size:11px; color:var(--muted);">
+            Valid Sections: <code>SAN ROQUE</code>, <code>PANDACAQUI</code>, <code>LA UNION QUAIL FEEDS</code>, <code>SELECTA</code>
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div class="bom-toolbar-actions">
+            <button type="button" id="tpl-goto-import-xls-btn" class="btn btn-sm">Open Import XLS</button>
+            <button type="button" id="tpl-goto-import-csv-btn" class="btn btn-sm">Open Import CSV</button>
+            <button type="button" id="tpl-goto-multi-btn" class="btn btn-sm">Open Multiple SKUs Grid</button>
+          </div>
+          <button type="button" id="tpl-close-btn" class="btn btn-sm">Close</button>
+        </div>
+      </div>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const previewEl = root.querySelector("#tpl-clip-preview");
+
+      root.querySelector("#tpl-dl-xls-btn").onclick = () => {
+        actions.downloadTextFile?.(
+          `feed_sku_import_template_${todayIsoDate()}.xls`,
+          buildSkuImportTemplateXls(),
+          "application/vnd.ms-excel"
+        );
+      };
+      root.querySelector("#tpl-dl-csv-btn").onclick = () => {
+        actions.downloadTextFile?.(
+          `feed_sku_import_template_${todayIsoDate()}.csv`,
+          buildSkuImportCsvTemplate(),
+          "text/csv;charset=utf-8;"
+        );
+      };
+      root.querySelector("#tpl-copy-full-btn").onclick = () => {
+        previewEl.value = fullClip;
+        actions.copyTextToClipboard?.(fullClip, "Copied SKU template rows to clipboard.");
+      };
+      root.querySelector("#tpl-copy-headers-btn").onclick = () => {
+        previewEl.value = headersOnlyClip;
+        actions.copyTextToClipboard?.(headersOnlyClip, "Copied SKU template headers to clipboard.");
+      };
+      root.querySelector("#tpl-copy-live-btn").onclick = () => {
+        previewEl.value = liveClip;
+        actions.copyTextToClipboard?.(liveClip, `Copied ${liveSummaries.length} live SKUs to clipboard.`);
+      };
+
+      root.querySelector("#tpl-goto-import-xls-btn").onclick = () => openImportSkuCsvModal(state, actions, "xls");
+      root.querySelector("#tpl-goto-import-csv-btn").onclick = () => openImportSkuCsvModal(state, actions, "csv");
+      root.querySelector("#tpl-goto-multi-btn").onclick = () => openMultiSkuModal(state, actions);
+      root.querySelector("#tpl-close-btn").onclick = closeModal;
+    }
+  );
+}
+
+export function openImportSkuCsvModal(state, actions, initialMode = "csv") {
   const defaultSection =
     state.sectionFilter && PLANT_SECTIONS.includes(state.sectionFilter)
       ? state.sectionFilter
       : PLANT_SECTIONS[0];
+  const isXlsMode = initialMode === "xls";
+  const modalTitle = isXlsMode
+    ? "Import Finished Goods SKUs from XLS / Excel"
+    : "Import Finished Goods SKUs from CSV";
 
   openModal(
-    "Import Finished Goods SKUs from CSV",
+    modalTitle,
     `
       <form id="import-sku-csv-form" class="form-grid">
         <div class="sku-csv-dropzone">
           <div style="display:grid; gap:4px;">
-            <strong style="font-size:13px;">Upload CSV / TSV File or Paste Rows</strong>
+            <strong style="font-size:13px;">Upload XLS / XLSX / CSV File or Paste Excel / Sheets Clip</strong>
             <div style="font-size:12px; color:var(--muted); line-height:1.45;">
               Supported columns: <code>Product Name, Section, Bag Weight (kg), Opening Stock (kg), Safety Buffer (%), Target Recovery (%), Default Remarks</code><br/>
-              Works with headered CSV files (including exported inventory CSVs) or headerless Excel/Sheets paste.
+              Works with <code>.xls</code>, <code>.xlsx</code>, <code>.csv</code>, <code>.tsv</code>, exported inventory files, or copy-pasted Excel/Google Sheets clips.
             </div>
           </div>
           <div class="bom-toolbar-actions">
-            <label class="btn btn-sm" style="cursor:pointer;">
-              Choose CSV File
-              <input id="sku-csv-file-input" type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values" style="display:none;" />
+            <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+              ${isXlsMode ? "Choose XLS / Excel File" : "Choose CSV / XLS File"}
+              <input id="sku-csv-file-input" type="file" accept=".xls,.xlsx,.csv,.tsv,.txt,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/tab-separated-values" style="display:none;" />
             </label>
+            <button type="button" id="sku-xls-download-tpl-btn" class="btn btn-sm">Download XLS Template</button>
             <button type="button" id="sku-csv-download-tpl-btn" class="btn btn-sm">Download CSV Template</button>
+            <button type="button" id="sku-csv-copy-clip-btn" class="btn btn-sm">Copy Template Clip</button>
+            <button type="button" id="sku-csv-paste-clip-btn" class="btn btn-sm">Paste Clipboard</button>
           </div>
           <div id="sku-csv-file-badge" style="font-size:12px; color:var(--emerald-dark); font-weight:600;"></div>
         </div>
@@ -652,8 +896,8 @@ export function openImportSkuCsvModal(state, actions) {
         </div>
 
         <div class="form-field">
-          <label for="sku-csv-textarea">CSV Content</label>
-          <textarea id="sku-csv-textarea" rows="6" placeholder="Product Name,Section,Bag Weight (kg),Opening Stock (kg),Safety Buffer (%),Target Recovery (%),Default Remarks&#10;10K HOG STARTER PELLET,SAN ROQUE,25,1500,15,99.5,PELLETING" style="font-family:monospace; font-size:12px;"></textarea>
+          <label for="sku-csv-textarea">Spreadsheet / CSV / Paste Clip Content</label>
+          <textarea id="sku-csv-textarea" rows="6" placeholder="Paste rows from Excel, Google Sheets, or CSV here...&#10;Product Name&#9;Section&#9;Bag Weight (kg)&#9;Opening Stock (kg)&#9;Safety Buffer (%)&#9;Target Recovery (%)&#9;Default Remarks&#10;10K HOG STARTER PELLET&#9;SAN ROQUE&#9;25&#9;1500&#9;15&#9;99.5&#9;PELLETING" style="font-family:monospace; font-size:12px;"></textarea>
         </div>
 
         <div id="sku-csv-summary" class="bom-summary-indicator" style="margin-top:0;"></div>
@@ -780,15 +1024,60 @@ export function openImportSkuCsvModal(state, actions) {
       fileInput.onchange = async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
-        const text = await file.text();
-        textarea.value = text;
-        fileBadge.textContent = `Loaded file: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
-        refreshPreview();
+        fileBadge.textContent = `Reading ${file.name}...`;
+        try {
+          const text = await readSpreadsheetFileAsText(file);
+          textarea.value = text;
+          fileBadge.textContent = `Loaded file: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+          refreshPreview();
+        } catch (err) {
+          fileBadge.textContent = "";
+          actions.showToast?.(err?.message || "Failed to read spreadsheet file.");
+        }
+      };
+
+      root.querySelector("#sku-xls-download-tpl-btn").onclick = () => {
+        actions.downloadTextFile?.(
+          `feed_sku_import_template_${todayIsoDate()}.xls`,
+          buildSkuImportTemplateXls(),
+          "application/vnd.ms-excel"
+        );
       };
 
       root.querySelector("#sku-csv-download-tpl-btn").onclick = () => {
-        const csv = buildSkuImportCsvTemplate();
-        actions.downloadTextFile?.(`feed_sku_import_template_${todayIsoDate()}.csv`, csv, "text/csv;charset=utf-8;");
+        actions.downloadTextFile?.(
+          `feed_sku_import_template_${todayIsoDate()}.csv`,
+          buildSkuImportCsvTemplate(),
+          "text/csv;charset=utf-8;"
+        );
+      };
+
+      root.querySelector("#sku-csv-copy-clip-btn").onclick = () => {
+        actions.copyTextToClipboard?.(
+          buildSkuImportTemplateTsv(),
+          "Copied SKU template clip to clipboard."
+        );
+      };
+
+      root.querySelector("#sku-csv-paste-clip-btn").onclick = async () => {
+        if (!navigator.clipboard?.readText) {
+          textarea.focus();
+          actions.showToast?.("Press Ctrl+V (or Cmd+V) inside the box to paste your clip.");
+          return;
+        }
+        try {
+          const clip = await navigator.clipboard.readText();
+          if (!clip || !clip.trim()) {
+            actions.showToast?.("Clipboard is empty.");
+            return;
+          }
+          textarea.value = clip;
+          fileBadge.textContent = "Loaded from clipboard";
+          refreshPreview();
+        } catch (_) {
+          textarea.focus();
+          actions.showToast?.("Click inside the box and press Ctrl+V / Cmd+V to paste.");
+        }
       };
 
       textarea.oninput = refreshPreview;
@@ -804,7 +1093,7 @@ export function openImportSkuCsvModal(state, actions) {
         if (!currentActionable.length) return;
         await actions.saveBulkSkus(currentActionable, {
           duplicateMode: dupModeEl.value,
-          sourceLabel: "Imported SKUs from CSV"
+          sourceLabel: isXlsMode ? "Imported SKUs from XLS" : "Imported SKUs from CSV"
         });
       };
     }

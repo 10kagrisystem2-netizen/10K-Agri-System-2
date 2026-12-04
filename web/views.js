@@ -22,7 +22,7 @@ import {
   resolvedDispatchStatus,
   resolveRole,
   todayIsoDate
-} from "./operations.js?v=20261203a";
+} from "./operations.js?v=20261203b";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -411,10 +411,13 @@ export function renderInventoryTab(state, summaries, activeRole) {
             activeRole.canWriteOperations
               ? `<button id="add-sku-btn" class="btn btn-primary btn-sm">+ Add SKU</button>
                  <button id="add-multi-sku-btn" type="button" class="btn btn-sm">+ Add Multiple SKUs</button>
-                 <button id="import-sku-csv-btn" type="button" class="btn btn-sm">Import CSV</button>`
+                 <button id="import-sku-csv-btn" type="button" class="btn btn-sm">Import CSV</button>
+                 <button id="import-sku-xls-btn" type="button" class="btn btn-sm">Import XLS</button>
+                 <button id="download-sku-template-btn" type="button" class="btn btn-sm" title="Download XLS/CSV template or copy template rows to clipboard">Download Template</button>`
               : ""
           }
           <button id="export-csv-btn" class="btn btn-sm">Export CSV</button>
+          <button id="export-sku-xls-btn" type="button" class="btn btn-sm">Export XLS</button>
         </div>
       </div>
 
