@@ -1,14 +1,14 @@
-export const FIRESTORE_PROJECT_ID = "gen-lang-client-0966719090";
+export const FIRESTORE_PROJECT_ID = "gen-lang-client-0885674879";
 export const FIRESTORE_DATABASE_ID = "ai-studio-android-feedmill-ebaf442b-0447-4046-8dd2-306eb64b2b23";
-export const HOSTED_WEB_URL = "https://ais-pre-6gcbgfqlp44sqjfuin6a7v-687226281361.asia-southeast1.run.app";
+export const HOSTED_WEB_URL = "https://gen-lang-client-0885674879.web.app";
 
 export const FIREBASE_CONFIG = {
-  apiKey: ["AIzaSyBHyFBGghZ", "vRWlBByf1tLVxty7-SPYnO8c"].join(""),
+  apiKey: ["AIzaSyDx4jz9J2z", "u33rSrEd4JOugX3sqV4iFWI4"].join(""),
   authDomain: `${FIRESTORE_PROJECT_ID}.firebaseapp.com`,
   projectId: FIRESTORE_PROJECT_ID,
   storageBucket: `${FIRESTORE_PROJECT_ID}.firebasestorage.app`,
-  messagingSenderId: "730709933770",
-  appId: "1:730709933770:android:46434be03f398508413e33"
+  messagingSenderId: "247927140090",
+  appId: "1:247927140090:android:a816c0366e397afe52a343"
 };
 
 export const PLANT_SECTIONS = [

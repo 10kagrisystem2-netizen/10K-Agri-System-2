@@ -127,7 +127,7 @@ test("buildInviteEmailPayload and buildGmailWebComposeUrl include web portal inv
     workspaceOwnerId: "owner_1",
     inviteId: "inv_1"
   });
-  assert.match(payload.body, /https:\/\/ais-pre-6gcbgfqlp44sqjfuin6a7v-687226281361\.asia-southeast1\.run\.app\/\?action=team_invite/);
+  assert.match(payload.body, /https:\/\/gen-lang-client-0885674879\.web\.app\/\?action=team_invite/);
   const gmailUrl = buildGmailWebComposeUrl({
     to: "op@10kfeeds.ph",
     subject: payload.subject,
@@ -644,8 +644,11 @@ test("daily log auto-save payloads, fingerprint, AI context builder, and workspa
   assert.equal(pendingRes.linkedOwnerPendingJoin, true);
 });
 
-test("FIREBASE_CONFIG defines non-empty appId and workspace persistence ignores stale personal-UID fallback", () => {
-  assert.ok(FIREBASE_CONFIG.appId && FIREBASE_CONFIG.appId.startsWith("1:"));
+test("FIREBASE_CONFIG defines non-empty appId matching active Android Firebase project and workspace persistence ignores stale personal-UID fallback", () => {
+  assert.equal(FIREBASE_CONFIG.projectId, "gen-lang-client-0885674879");
+  assert.equal(FIREBASE_CONFIG.messagingSenderId, "247927140090");
+  assert.equal(HOSTED_WEB_URL, "https://gen-lang-client-0885674879.web.app");
+  assert.ok(FIREBASE_CONFIG.appId && FIREBASE_CONFIG.appId.startsWith("1:247927140090:"));
 
   // Stale legacy key equal to personalUid should NOT block auto-switching to a shared workspace
   const legacyPersonal = readExplicitWorkspaceChoice({

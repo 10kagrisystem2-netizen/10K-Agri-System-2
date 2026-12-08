@@ -10,7 +10,7 @@ import java.security.MessageDigest
 
 const val PLANT_SCOPE_ALL = "ALL"
 const val DEFAULT_INVITE_WEB_BASE_URL =
-    "https://ais-pre-6gcbgfqlp44sqjfuin6a7v-687226281361.asia-southeast1.run.app"
+    "https://gen-lang-client-0885674879.web.app"
 
 val PLANT_SCOPE_OPTIONS: List<Pair<String, String>> = listOf(
     PLANT_SCOPE_ALL to "All Plants (Bulacan Plant)"

@@ -97,7 +97,7 @@ class WorkspaceRolePermissionsTest {
         assertTrue(body.contains("teammate@gmail.com"))
         assertTrue(body.contains("owner@10kfeeds.ph"))
         assertTrue(body.contains("Please join before the 6 AM shift."))
-        assertTrue(body.contains("https://ais-pre-"))
+        assertTrue(body.contains("https://gen-lang-client-0885674879.web.app"))
         assertTrue(body.contains("action=team_invite"))
         assertTrue(body.contains("invite=inv_abc"))
         assertTrue(body.contains("workspace=owner_123"))

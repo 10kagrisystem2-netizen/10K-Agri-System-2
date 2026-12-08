@@ -4,7 +4,7 @@ cd /d "%~dp0"
 
 echo ============================================================
 echo  FeedMill Ops - Publish Web Portal to Firebase Hosting
-echo  Target URL: https://gen-lang-client-0966719090.web.app
+echo  Target URL: https://gen-lang-client-0885674879.web.app
 echo ============================================================
 echo.
 
@@ -12,7 +12,7 @@ where firebase >nul 2>nul
 if %errorlevel%==0 (
   echo Found Firebase CLI. Signing in and deploying web/ ...
   call firebase login
-  call firebase deploy --only hosting --project gen-lang-client-0966719090
+  call firebase deploy --only hosting --project gen-lang-client-0885674879
   if %errorlevel%==0 goto :success
   goto :failed
 )
@@ -21,7 +21,7 @@ where npx >nul 2>nul
 if %errorlevel%==0 (
   echo Found Node.js. Running firebase-tools via npx ...
   call npx --yes firebase-tools login
-  call npx --yes firebase-tools deploy --only hosting --project gen-lang-client-0966719090
+  call npx --yes firebase-tools deploy --only hosting --project gen-lang-client-0885674879
   if %errorlevel%==0 goto :success
   goto :failed
 )
@@ -38,19 +38,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "}" ^
   "& $exe login;" ^
   "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }" ^
-  "& $exe deploy --only hosting --project gen-lang-client-0966719090;" ^
+  "& $exe deploy --only hosting --project gen-lang-client-0885674879;" ^
   "exit $LASTEXITCODE"
 if %errorlevel%==0 goto :success
 
 :failed
 echo.
 echo [ERROR] Deployment did not complete.
-echo Sign in with the Google account that owns project gen-lang-client-0966719090 and try again.
+echo Sign in with the Google account that owns project gen-lang-client-0885674879 and try again.
 pause
 exit /b 1
 
 :success
 echo.
-echo Success! Opening https://gen-lang-client-0966719090.web.app ...
-start "" https://gen-lang-client-0966719090.web.app
+echo Success! Opening https://gen-lang-client-0885674879.web.app ...
+start "" https://gen-lang-client-0885674879.web.app
 pause

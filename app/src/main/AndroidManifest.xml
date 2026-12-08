@@ -68,22 +68,10 @@
                 <category android:name="android.intent.category.BROWSABLE" />
 
                 <data
-                    android:host="ais-pre-6gcbgfqlp44sqjfuin6a7v-687226281361.asia-southeast1.run.app"
+                    android:host="gen-lang-client-0885674879.web.app"
                     android:scheme="https" />
                 <data
-                    android:host="ais-dev-6gcbgfqlp44sqjfuin6a7v-687226281361.asia-southeast1.run.app"
-                    android:scheme="https" />
-                <data
-                    android:host="ais-pre-4baqiv2qgnjyk7owm7adlt-570606372886.asia-southeast1.run.app"
-                    android:scheme="https" />
-                <data
-                    android:host="ais-dev-4baqiv2qgnjyk7owm7adlt-570606372886.asia-southeast1.run.app"
-                    android:scheme="https" />
-                <data
-                    android:host="gen-lang-client-0966719090.web.app"
-                    android:scheme="https" />
-                <data
-                    android:host="gen-lang-client-0966719090.firebaseapp.com"
+                    android:host="gen-lang-client-0885674879.firebaseapp.com"
                     android:scheme="https" />
             </intent-filter>
             <intent-filter>

@@ -106,12 +106,12 @@ import {
   resolveWorkspaceSelection,
   resolvedDispatchStatus,
   todayIsoDate
-} from "./operations.js?v=20261204b";
+} from "./operations.js?v=20261204c";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261204b";
+} from "./snapshot.js?v=20261204c";
 import {
   escapeHtml,
   formatNum,
@@ -131,7 +131,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261204b";
+} from "./views.js?v=20261204c";
 import {
   closeModal,
   openAdjustRawModal,
@@ -156,7 +156,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261204b";
+} from "./modals.js?v=20261204c";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);

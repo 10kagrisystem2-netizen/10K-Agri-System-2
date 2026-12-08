@@ -20,7 +20,7 @@ function roleSummary(role) {
   }
 }
 
-const APP_SHARED_WEB_URL = "https://ais-pre-6gcbgfqlp44sqjfuin6a7v-687226281361.asia-southeast1.run.app";
+const APP_SHARED_WEB_URL = "https://gen-lang-client-0885674879.web.app";
 
 function buildInviteLink({ inviteId = "", workspaceOwnerId = "", recipientEmail = "", role = "Viewer" }) {
   const params = new URLSearchParams();

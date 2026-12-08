@@ -89,6 +89,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
 import com.example.domain.DEFAULT_INVITE_WEB_BASE_URL
 import com.example.domain.PLANT_SCOPE_ALL
 import com.example.domain.PLANT_SCOPE_OPTIONS
@@ -114,6 +115,7 @@ import com.example.ui.theme.ForestEmeraldDark
 import com.example.ui.theme.GrainAmber
 import com.example.ui.theme.SlateTeal
 import com.example.ui.theme.StatusInProgress
+import com.google.firebase.FirebaseApp
 
 private const val GMAIL_PACKAGE = "com.google.android.gm"
 const val APP_SHARED_WEB_URL = DEFAULT_INVITE_WEB_BASE_URL
@@ -1067,8 +1069,22 @@ fun TeamAccessScreen(
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                             )
                         }
+                        val firebaseProjectId = remember {
+                            try {
+                                FirebaseApp.getInstance().options.projectId?.takeIf { it.isNotBlank() } ?: "gen-lang-client-0885674879"
+                            } catch (_: Exception) {
+                                "gen-lang-client-0885674879"
+                            }
+                        }
+                        val databaseId = remember(context) {
+                            try {
+                                context.getString(R.string.firestore_database_id)
+                            } catch (_: Exception) {
+                                ""
+                            }
+                        }
                         Text(
-                            text = "Open 10K Agri Ops in any computer or mobile browser using the live AI Studio Shared App link synced with this workspace.",
+                            text = "Open 10K Agri Ops in any computer or mobile browser using the live Website Portal synced with this workspace. Make sure the Website is deployed and signed in with the same Firebase project and Google account (or an invited teammate email).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1082,9 +1098,20 @@ fun TeamAccessScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = "Live Shared Link: $APP_SHARED_WEB_URL",
+                                    text = "Live Web Portal: $APP_SHARED_WEB_URL",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "Signed-in Account: $signedInEmail",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "Firebase Project: $firebaseProjectId" +
+                                        if (databaseId.isNotBlank()) " • DB: ${databaseId.take(22)}..." else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }

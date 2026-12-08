@@ -65,8 +65,8 @@ test("buildInviteEmailPayload creates personalized subject, text, link, and esca
   assert.equal(payload.recipientEmail, "operator@10kfeeds.ph");
   assert.match(payload.subject, /Bulacan Plant/);
   assert.match(payload.subject, /Operator/);
-  assert.match(payload.inviteLink, /^https:\/\/ais-pre-.*action=team_invite.*invite=inv_42/);
-  assert.match(payload.text, /https:\/\/ais-pre-/);
+  assert.match(payload.inviteLink, /^https:\/\/gen-lang-client-0885674879\.web\.app\/\?.*action=team_invite.*invite=inv_42/);
+  assert.match(payload.text, /https:\/\/gen-lang-client-0885674879\.web\.app/);
   assert.match(payload.text, /Accept & Switch/);
   assert.match(payload.html, /Accept &amp; Join Workspace/);
   assert.match(payload.html, /Alex &lt;Lead&gt;/);
