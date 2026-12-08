@@ -42,7 +42,13 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.snapshots
+import com.example.domain.InviteMatchResult
 import com.example.domain.OperationsCalculator
+import com.example.domain.PLANT_SCOPE_ALL
+import com.example.domain.extractPlantFromWorkspaceName
+import com.example.domain.findMatchingInviteByCodeOrLink
+import com.example.domain.normalizePlantSectionTarget
+import com.example.domain.parseInviteQueryParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -2841,76 +2847,76 @@ class PlantRepository(
 
             val rootRef = db.collection("workspace_invites").document(inviteId)
             val wsInviteRef = userDoc(cleanOwnerId).collection("team_invites").document(inviteId)
-            val existingWsInvite = wsInviteRef.get().await()
+            val existingWsInvite = try {
+                wsInviteRef.get().await()
+            } catch (_: Exception) {
+                null
+            }
+            val existingRootInvite = try {
+                rootRef.get().await()
+            } catch (_: Exception) {
+                null
+            }
 
-            val batch = db.batch()
-            if (existingWsInvite.exists()) {
-                val existingMemberUid = existingWsInvite.getString("memberUid").orEmpty().trim()
-                val updateMap = mapOf(
-                    "role" to role.label,
-                    "memberDisplayName" to cleanDisplayName,
-                    "workspaceName" to cleanWorkspaceName,
-                    "invitedByEmail" to inviterEmail,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                batch.update(wsInviteRef, updateMap)
-                val rootExists = try {
-                    rootRef.get().await().exists()
+            val existingMemberUid = existingWsInvite?.getString("memberUid")?.trim().orEmpty()
+                .ifBlank { existingRootInvite?.getString("memberUid")?.trim().orEmpty() }
+            val memberExists = if (existingMemberUid.isNotEmpty() && existingMemberUid != cleanOwnerId) {
+                try {
+                    userDoc(cleanOwnerId).collection("team_members").document(existingMemberUid).get().await().exists()
                 } catch (_: Exception) {
                     false
                 }
-                if (rootExists) {
-                    batch.update(rootRef, updateMap)
-                } else if (existingMemberUid.isEmpty()) {
-                    val recreateRootMap = mapOf(
-                        "workspaceOwnerId" to cleanOwnerId,
-                        "workspaceName" to cleanWorkspaceName,
-                        "ownerEmail" to cleanOwnerEmail,
-                        "memberEmail" to cleanMemberEmail,
-                        "memberDisplayName" to cleanDisplayName,
+            } else {
+                false
+            }
+            val resolvedStatus = if (memberExists) {
+                WorkspaceInviteStatus.ACTIVE.label
+            } else {
+                WorkspaceInviteStatus.PENDING.label
+            }
+            val updateMap = mapOf(
+                "role" to role.label,
+                "status" to resolvedStatus,
+                "memberDisplayName" to cleanDisplayName,
+                "workspaceName" to cleanWorkspaceName,
+                "invitedByEmail" to inviterEmail,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val createMap = mapOf(
+                "workspaceOwnerId" to cleanOwnerId,
+                "workspaceName" to cleanWorkspaceName,
+                "ownerEmail" to cleanOwnerEmail,
+                "memberEmail" to cleanMemberEmail,
+                "memberDisplayName" to cleanDisplayName,
+                "role" to role.label,
+                "status" to WorkspaceInviteStatus.PENDING.label,
+                "memberUid" to "",
+                "invitedByEmail" to inviterEmail,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val batch = db.batch()
+            if (existingWsInvite?.exists() == true) {
+                batch.update(wsInviteRef, updateMap)
+            } else {
+                batch.set(wsInviteRef, createMap)
+            }
+            if (existingRootInvite?.exists() == true) {
+                batch.update(rootRef, updateMap)
+            } else {
+                batch.set(rootRef, createMap)
+            }
+            if (memberExists && existingMemberUid.isNotEmpty() && existingMemberUid != cleanOwnerId) {
+                val memberRef = userDoc(cleanOwnerId).collection("team_members").document(existingMemberUid)
+                batch.update(
+                    memberRef,
+                    mapOf(
                         "role" to role.label,
-                        "status" to WorkspaceInviteStatus.PENDING.label,
-                        "memberUid" to "",
-                        "invitedByEmail" to inviterEmail,
-                        "createdAt" to FieldValue.serverTimestamp(),
+                        "displayName" to cleanDisplayName,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                    batch.set(rootRef, recreateRootMap)
-                }
-                if (existingMemberUid.isNotEmpty() && existingMemberUid != cleanOwnerId) {
-                    val memberRef = userDoc(cleanOwnerId).collection("team_members").document(existingMemberUid)
-                    val memberExists = try {
-                        memberRef.get().await().exists()
-                    } catch (_: Exception) {
-                        false
-                    }
-                    if (memberExists) {
-                        batch.update(
-                            memberRef,
-                            mapOf(
-                                "role" to role.label,
-                                "displayName" to cleanDisplayName,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    }
-                }
-            } else {
-                val createMap = mapOf(
-                    "workspaceOwnerId" to cleanOwnerId,
-                    "workspaceName" to cleanWorkspaceName,
-                    "ownerEmail" to cleanOwnerEmail,
-                    "memberEmail" to cleanMemberEmail,
-                    "memberDisplayName" to cleanDisplayName,
-                    "role" to role.label,
-                    "status" to WorkspaceInviteStatus.PENDING.label,
-                    "memberUid" to "",
-                    "invitedByEmail" to inviterEmail,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
                 )
-                batch.set(rootRef, createMap)
-                batch.set(wsInviteRef, createMap)
             }
             batch.commit().await()
             Result.success(inviteId)
@@ -2918,6 +2924,112 @@ class PlantRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchMyInvitesByEmailOnce(userEmail: String): Result<List<WorkspaceInvite>> {
+        val normalized = userEmail.trim().lowercase()
+        if (!normalized.contains("@")) return Result.success(emptyList())
+        val path = "workspace_invites"
+        return try {
+            val snap = db.collection("workspace_invites")
+                .whereEqualTo("memberEmail", normalized)
+                .get()
+                .await()
+            val list = snap.toObjects(WorkspaceInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedWith(
+                    compareBy<WorkspaceInvite> {
+                        if (it.resolvedStatus() == WorkspaceInviteStatus.PENDING) 0 else 1
+                    }.thenBy { it.workspaceName.lowercase() }
+                )
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun lookupInviteDirectly(
+        rawCodeOrLink: String,
+        signedInEmail: String
+    ): Result<InviteMatchResult?> {
+        val trimmed = rawCodeOrLink.trim()
+        val emailLower = signedInEmail.trim().lowercase()
+        if (trimmed.isEmpty() || !emailLower.contains("@")) return Result.success(null)
+        val parsed = if (
+            trimmed.contains("://") ||
+            trimmed.contains("?") ||
+            trimmed.contains("invite=") ||
+            trimmed.contains("code=") ||
+            trimmed.contains("workspace=")
+        ) {
+            parseInviteQueryParams(trimmed)
+        } else {
+            null
+        }
+        val explicitInviteId = when {
+            parsed?.inviteId?.isNotBlank() == true -> parsed.inviteId
+            trimmed.startsWith("inv_") -> trimmed
+            parsed?.workspaceOwnerId?.isNotBlank() == true -> buildInviteDocId(parsed.workspaceOwnerId, emailLower)
+            else -> ""
+        }
+        val path = if (explicitInviteId.isNotBlank()) "workspace_invites/$explicitInviteId" else "workspace_invites"
+        return try {
+            if (explicitInviteId.isNotBlank()) {
+                val rootSnap = try {
+                    db.collection("workspace_invites").document(explicitInviteId).get().await()
+                } catch (rootErr: Exception) {
+                    if (rootErr is CancellationException) throw rootErr
+                    null
+                }
+                val rootInvite = if (rootSnap?.exists() == true) {
+                    rootSnap.toObject(WorkspaceInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } else {
+                    null
+                }
+                if (rootInvite != null && rootInvite.memberEmail.trim().lowercase() == emailLower) {
+                    val plantScope = normalizePlantSectionTarget(
+                        parsed?.plant?.takeIf { it != PLANT_SCOPE_ALL }
+                            ?: extractPlantFromWorkspaceName(rootInvite.workspaceName)
+                    )
+                    return Result.success(InviteMatchResult(invite = rootInvite, plantSection = plantScope))
+                }
+                val ownerHint = parsed?.workspaceOwnerId?.trim().orEmpty()
+                if (rootInvite == null && ownerHint.isNotBlank()) {
+                    val wsSnap = try {
+                        userDoc(ownerHint).collection("team_invites").document(explicitInviteId).get().await()
+                    } catch (wsErr: Exception) {
+                        if (wsErr is CancellationException) throw wsErr
+                        null
+                    }
+                    if (wsSnap?.exists() == true) {
+                        val wsEmail = wsSnap.getString("memberEmail").orEmpty().trim().lowercase()
+                        if (wsEmail == emailLower) {
+                            return Result.failure(
+                                IllegalStateException(
+                                    "Invite was found in the workspace owner's list, but its root invite record is missing. Ask the Admin to click Save/Re-send Invite once."
+                                )
+                            )
+                        }
+                    }
+                }
+                if (parsed?.email?.isNotBlank() == true && parsed.email != emailLower) {
+                    return Result.failure(
+                        IllegalStateException(
+                            "This invite link is addressed to ${parsed.email}, but you are signed in as $emailLower."
+                        )
+                    )
+                }
+            }
+            val refreshed = fetchMyInvitesByEmailOnce(emailLower).getOrThrow()
+            Result.success(findMatchingInviteByCodeOrLink(refreshed, trimmed))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
             Result.failure(e)
         }
     }

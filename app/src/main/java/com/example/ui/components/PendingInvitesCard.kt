@@ -34,11 +34,13 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -57,6 +59,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.domain.InviteMatchResult
 import com.example.domain.InviteQrCodeGenerator
 import com.example.domain.PLANT_SCOPE_ALL
 import com.example.domain.PLANT_SCOPE_OPTIONS
@@ -87,6 +91,7 @@ import com.example.model.WorkspaceInvite
 import com.example.model.WorkspaceInviteStatus
 import com.example.model.WorkspaceRole
 import com.example.ui.screens.RoleBadgeChip
+import kotlinx.coroutines.launch
 
 fun launchInviteShareSheet(
     context: Context,
@@ -120,13 +125,18 @@ fun JoinWorkspaceByCodeCard(
     allMyInvites: List<WorkspaceInvite>,
     prefillCodeOrLink: String = "",
     onClearPrefill: () -> Unit = {},
+    isRefreshingInvites: Boolean = false,
+    onRefreshInvites: () -> Unit = {},
+    onLookupInviteDirect: suspend (String) -> Result<InviteMatchResult?> = { Result.success(null) },
     onAcceptMatchedInvite: (WorkspaceInvite, String) -> Unit,
     onSwitchToMatchedWorkspace: (WorkspaceInvite, String) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var codeInput by remember { mutableStateOf("") }
     var showQrScanner by remember { mutableStateOf(false) }
+    var isLookingUp by remember { mutableStateOf(false) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -138,31 +148,48 @@ fun JoinWorkspaceByCodeCard(
         }
     }
 
-    val handleJoinWithInput: (String, Boolean) -> Unit = { rawValue, fromScan ->
-        val match = findMatchingInviteByCodeOrLink(allMyInvites, rawValue)
-        if (match == null) {
-            val pendingCount = allMyInvites.count {
-                it.resolvedStatus() == WorkspaceInviteStatus.PENDING
-            }
-            onShowMessage(
-                when {
-                    fromScan && pendingCount > 0 ->
-                        "QR code scanned. Tap Find & Accept or check Pending Invitations above for $signedInEmail."
-                    fromScan ->
-                        "Scanned QR code, but no workspace invite for $signedInEmail matched yet."
-                    pendingCount > 0 ->
-                        "No pending invite matched that code/link. Check the code or accept from Pending Invitations above."
-                    else ->
-                        "No workspace invite for $signedInEmail matched that code or link."
-                }
-            )
+    val applyMatchedResult: (InviteMatchResult) -> Unit = { match ->
+        onClearPrefill()
+        codeInput = ""
+        if (match.invite.resolvedStatus() == WorkspaceInviteStatus.ACTIVE) {
+            onSwitchToMatchedWorkspace(match.invite, match.plantSection)
         } else {
-            onClearPrefill()
-            codeInput = ""
-            if (match.invite.resolvedStatus() == WorkspaceInviteStatus.ACTIVE) {
-                onSwitchToMatchedWorkspace(match.invite, match.plantSection)
-            } else {
-                onAcceptMatchedInvite(match.invite, match.plantSection)
+            onAcceptMatchedInvite(match.invite, match.plantSection)
+        }
+    }
+
+    val handleJoinWithInput: (String, Boolean) -> Unit = { rawValue, fromScan ->
+        val localMatch = findMatchingInviteByCodeOrLink(allMyInvites, rawValue)
+        if (localMatch != null) {
+            applyMatchedResult(localMatch)
+        } else {
+            scope.launch {
+                isLookingUp = true
+                val remoteResult = onLookupInviteDirect(rawValue)
+                isLookingUp = false
+                remoteResult.onSuccess { match ->
+                    if (match != null) {
+                        applyMatchedResult(match)
+                    } else {
+                        val pendingCount = allMyInvites.count {
+                            it.resolvedStatus() == WorkspaceInviteStatus.PENDING
+                        }
+                        onShowMessage(
+                            when {
+                                fromScan && pendingCount > 0 ->
+                                    "QR code scanned. Tap Find & Accept or check Pending Invitations above for $signedInEmail."
+                                fromScan ->
+                                    "Scanned QR code, but no workspace invite for $signedInEmail matched in this project."
+                                pendingCount > 0 ->
+                                    "No pending invite matched that code/link. Check the code or accept from Pending Invitations above."
+                                else ->
+                                    "No workspace invite for $signedInEmail matched that code/link. Verify the Admin invited $signedInEmail on this same project."
+                            }
+                        )
+                    }
+                }.onFailure { err ->
+                    onShowMessage(err.localizedMessage ?: "Failed to check workspace invite.")
+                }
             }
         }
     }
@@ -220,15 +247,25 @@ fun JoinWorkspaceByCodeCard(
             ) {
                 Button(
                     onClick = { handleJoinWithInput(codeInput, false) },
-                    enabled = codeInput.isNotBlank(),
+                    enabled = codeInput.isNotBlank() && !isLookingUp,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("join_by_code_submit_button")
                 ) {
-                    Icon(Icons.Filled.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Find & Accept Invite")
+                    if (isLookingUp) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Checking...")
+                    } else {
+                        Icon(Icons.Filled.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Find & Accept Invite")
+                    }
                 }
                 OutlinedButton(
                     onClick = {
@@ -250,6 +287,18 @@ fun JoinWorkspaceByCodeCard(
                     Icon(Icons.Filled.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Scan QR Code")
+                }
+                OutlinedButton(
+                    onClick = onRefreshInvites,
+                    enabled = !isRefreshingInvites && !isLookingUp,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("join_refresh_invites_button")
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (isRefreshingInvites) "Refreshing..." else "Refresh")
                 }
                 if (codeInput.isNotBlank()) {
                     TextButton(

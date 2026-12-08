@@ -161,6 +161,7 @@ import com.example.data.GeminiOpsRepository
 import com.example.data.PlantRepository
 import com.example.data.TabPreferencesStore
 import com.example.data.local.FeedInventoryRepository
+import com.example.domain.InviteMatchResult
 import com.example.firebase.authStateFlow
 import com.example.firebase.configureAppCheck
 import com.example.firebase.signOutUser
@@ -417,6 +418,7 @@ fun AppNavigation(
             WorkspaceHost(
                 signedInUid = user.uid,
                 userEmail = resolvedEmail,
+                isEmailVerified = user.isEmailVerified,
                 openRawMaterialsRequested = openRawMaterialsRequested,
                 onConsumeOpenRawMaterials = onConsumeOpenRawMaterials,
                 openTeamRequested = openTeamRequested,
@@ -432,6 +434,7 @@ fun AppNavigation(
 private fun WorkspaceHost(
     signedInUid: String,
     userEmail: String,
+    isEmailVerified: Boolean = true,
     openRawMaterialsRequested: Boolean,
     onConsumeOpenRawMaterials: () -> Unit,
     openTeamRequested: Boolean,
@@ -450,22 +453,42 @@ private fun WorkspaceHost(
 
     var myInvites by remember(signedInUid, userEmail) { mutableStateOf<List<WorkspaceInvite>>(emptyList()) }
     var invitesLoaded by remember(signedInUid, userEmail) { mutableStateOf(false) }
+    var invitesError by remember(signedInUid, userEmail) { mutableStateOf<String?>(null) }
+    var isRefreshingInvites by remember(signedInUid, userEmail) { mutableStateOf(false) }
+    var inviteRefreshNonce by remember(signedInUid, userEmail) { mutableIntStateOf(0) }
     var workspaceBannerToast by remember(signedInUid) { mutableStateOf<String?>(null) }
     var lastSharedWorkspaceOwnerId by remember(signedInUid) { mutableStateOf("") }
 
-    LaunchedEffect(workspaceRepo, signedInUid, userEmail) {
+    LaunchedEffect(workspaceRepo, signedInUid, userEmail, inviteRefreshNonce) {
         if (userEmail.contains("@")) {
+            launch {
+                workspaceRepo.fetchMyInvitesByEmailOnce(userEmail)
+                    .onSuccess { directList ->
+                        invitesError = null
+                        if (myInvites.isEmpty() && directList.isNotEmpty()) {
+                            myInvites = directList
+                        }
+                        invitesLoaded = true
+                    }
+                    .onFailure { err ->
+                        invitesError = err.localizedMessage ?: err.message ?: "Unable to check invites."
+                        invitesLoaded = true
+                    }
+            }
             workspaceRepo.observeMyInvitesByEmail(userEmail)
                 .catch { error ->
                     if (error is CancellationException) throw error
+                    invitesError = error.localizedMessage ?: error.message ?: "Unable to load pending invites."
                     invitesLoaded = true
-                    emit(emptyList())
+                    emit(myInvites)
                 }
                 .collect { invites ->
+                    invitesError = null
                     myInvites = invites
                     invitesLoaded = true
                 }
         } else {
+            invitesError = null
             myInvites = emptyList()
             invitesLoaded = true
         }
@@ -547,13 +570,49 @@ private fun WorkspaceHost(
             currentUserId = effectiveWorkspaceId,
             signedInUid = signedInUid,
             userEmail = userEmail,
+            isEmailVerified = isEmailVerified,
             initialRole = activeWorkspaceOption.role,
             availableWorkspaces = availableWorkspaces,
             pendingInvitesForMe = pendingInvitesForMe,
             allMyInvites = myInvites,
+            invitesError = invitesError,
+            isRefreshingInvites = isRefreshingInvites,
             lastSharedWorkspaceOwnerId = lastSharedWorkspaceOwnerId,
             incomingInvitePrefill = incomingInvitePrefill,
             onClearIncomingInvitePrefill = onClearIncomingInvitePrefill,
+            onRefreshInvites = {
+                scope.launch {
+                    isRefreshingInvites = true
+                    workspaceRepo.fetchMyInvitesByEmailOnce(userEmail)
+                        .onSuccess { list ->
+                            invitesError = null
+                            myInvites = list
+                            invitesLoaded = true
+                            val pendingCount = list.count { it.resolvedStatus() == WorkspaceInviteStatus.PENDING }
+                            workspaceBannerToast = if (pendingCount > 0) {
+                                "Found $pendingCount pending invite(s) for $userEmail."
+                            } else {
+                                "Checked invites for $userEmail — none pending yet."
+                            }
+                        }
+                        .onFailure { err ->
+                            invitesError = err.localizedMessage ?: err.message ?: "Failed to refresh pending invites."
+                            workspaceBannerToast = invitesError
+                        }
+                    inviteRefreshNonce++
+                    isRefreshingInvites = false
+                }
+            },
+            onLookupInviteDirect = { rawInput ->
+                val res = workspaceRepo.lookupInviteDirectly(rawInput, userEmail)
+                res.onSuccess { matched ->
+                    if (matched != null && myInvites.none { it.id == matched.invite.id }) {
+                        myInvites = (myInvites + matched.invite).distinctBy { it.id }
+                    }
+                    invitesError = null
+                }
+                res
+            },
             workspaceBannerToast = workspaceBannerToast,
             onConsumeWorkspaceBannerToast = { workspaceBannerToast = null },
             onSwitchWorkspace = { targetOwnerId ->
@@ -624,13 +683,18 @@ fun MainOpsShell(
     currentUserId: String,
     signedInUid: String = currentUserId,
     userEmail: String,
+    isEmailVerified: Boolean = true,
     initialRole: WorkspaceRole = WorkspaceRole.ADMIN,
     availableWorkspaces: List<SharedWorkspaceOption> = emptyList(),
     pendingInvitesForMe: List<WorkspaceInvite> = emptyList(),
     allMyInvites: List<WorkspaceInvite> = pendingInvitesForMe,
+    invitesError: String? = null,
+    isRefreshingInvites: Boolean = false,
     lastSharedWorkspaceOwnerId: String = "",
     incomingInvitePrefill: String = "",
     onClearIncomingInvitePrefill: () -> Unit = {},
+    onRefreshInvites: () -> Unit = {},
+    onLookupInviteDirect: suspend (String) -> Result<InviteMatchResult?> = { Result.success(null) },
     workspaceBannerToast: String? = null,
     onConsumeWorkspaceBannerToast: () -> Unit = {},
     onSwitchWorkspace: (String) -> Unit = {},
@@ -2238,17 +2302,22 @@ fun MainOpsShell(
                                 OpsTab.TEAM -> TeamAccessScreen(
                                     signedInUid = signedInUid,
                                     signedInEmail = userEmail,
+                                    isEmailVerified = isEmailVerified,
                                     activeWorkspaceOwnerId = currentUserId,
                                     activeRole = userRole,
                                     isWorkspaceOwner = viewModel.isWorkspaceOwner,
                                     availableWorkspaces = availableWorkspaces,
                                     pendingInvitesForMe = pendingInvitesForMe,
                                     allMyInvites = allMyInvites,
+                                    invitesError = invitesError,
+                                    isRefreshingInvites = isRefreshingInvites,
                                     teamMembers = teamMembers,
                                     workspaceInvites = workspaceInvites,
                                     lastSharedWorkspaceOwnerId = lastSharedWorkspaceOwnerId,
                                     incomingInviteCodePrefill = incomingInvitePrefill,
                                     onClearIncomingInvitePrefill = onClearIncomingInvitePrefill,
+                                    onRefreshInvites = onRefreshInvites,
+                                    onLookupInviteDirect = onLookupInviteDirect,
                                     onSwitchWorkspace = onSwitchWorkspace,
                                     onAcceptInvite = onAcceptInvite,
                                     onDeclineInvite = onDeclineInvite,

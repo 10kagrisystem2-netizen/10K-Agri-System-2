@@ -48,16 +48,19 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -91,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.domain.DEFAULT_INVITE_WEB_BASE_URL
+import com.example.domain.InviteMatchResult
 import com.example.domain.PLANT_SCOPE_ALL
 import com.example.domain.PLANT_SCOPE_OPTIONS
 import com.example.domain.PendingInvitePass
@@ -114,6 +118,7 @@ import com.example.ui.theme.ForestEmerald
 import com.example.ui.theme.ForestEmeraldDark
 import com.example.ui.theme.GrainAmber
 import com.example.ui.theme.SlateTeal
+import com.example.ui.theme.StatusCritical
 import com.example.ui.theme.StatusInProgress
 import com.google.firebase.FirebaseApp
 
@@ -349,17 +354,22 @@ fun launchWorkspaceInviteEmail(
 fun TeamAccessScreen(
     signedInUid: String,
     signedInEmail: String,
+    isEmailVerified: Boolean = true,
     activeWorkspaceOwnerId: String,
     activeRole: WorkspaceRole,
     isWorkspaceOwner: Boolean,
     availableWorkspaces: List<SharedWorkspaceOption>,
     pendingInvitesForMe: List<WorkspaceInvite>,
     allMyInvites: List<WorkspaceInvite> = pendingInvitesForMe,
+    invitesError: String? = null,
+    isRefreshingInvites: Boolean = false,
     teamMembers: List<WorkspaceMember>,
     workspaceInvites: List<WorkspaceInvite>,
     lastSharedWorkspaceOwnerId: String = "",
     incomingInviteCodePrefill: String = "",
     onClearIncomingInvitePrefill: () -> Unit = {},
+    onRefreshInvites: () -> Unit = {},
+    onLookupInviteDirect: suspend (String) -> Result<InviteMatchResult?> = { Result.success(null) },
     onSwitchWorkspace: (String) -> Unit,
     onAcceptInvite: (WorkspaceInvite) -> Unit,
     onDeclineInvite: (WorkspaceInvite) -> Unit,
@@ -666,15 +676,113 @@ fun TeamAccessScreen(
                 }
             }
 
-            // 2. Pending Invitations Addressed to Signed-In User
-            if (pendingInvitesForMe.isNotEmpty()) {
-                item {
+            // 2. Pending Invitations Addressed to Signed-In User (always visible with Refresh + error diagnostics)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         text = "Pending Invitations (${pendingInvitesForMe.size})",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary
+                        color = if (pendingInvitesForMe.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                     )
+                    OutlinedButton(
+                        onClick = onRefreshInvites,
+                        enabled = !isRefreshingInvites,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("refresh_invites_button")
+                    ) {
+                        if (isRefreshingInvites) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Checking...")
+                        } else {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Refresh Invites")
+                        }
+                    }
                 }
+            }
+
+            if (!invitesError.isNullOrBlank()) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = StatusCritical.copy(alpha = 0.1f)),
+                        border = BorderStroke(1.dp, StatusCritical.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pending_invites_error_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.WarningAmber,
+                                    contentDescription = null,
+                                    tint = StatusCritical
+                                )
+                                Text(
+                                    text = "Unable to check invites for $signedInEmail",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = StatusCritical
+                                )
+                            }
+                            Text(
+                                text = invitesError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Tip: Make sure your device is online and your Google account email ($signedInEmail) is verified.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else if (!isEmailVerified) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = GrainAmber.copy(alpha = 0.12f)),
+                        border = BorderStroke(1.dp, GrainAmber.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Email Verification Required",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = GrainAmber
+                            )
+                            Text(
+                                text = "Your signed-in account ($signedInEmail) is marked unverified. Sign in again with Google so Firestore security rules can list your pending invites.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (pendingInvitesForMe.isNotEmpty()) {
                 items(pendingInvitesForMe, key = { it.id }) { invite ->
                     Card(
                         colors = CardDefaults.cardColors(
@@ -749,6 +857,22 @@ fun TeamAccessScreen(
                         }
                     }
                 }
+            } else if (invitesError.isNullOrBlank()) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No pending invites found for $signedInEmail yet. If an admin already invited this email, tap Refresh Invites, confirm both apps use the same Firebase project below, or paste the Invite Link/Code below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
             }
 
             // 2b. Join by Code or Invite Link
@@ -758,6 +882,9 @@ fun TeamAccessScreen(
                     allMyInvites = allMyInvites,
                     prefillCodeOrLink = incomingInviteCodePrefill,
                     onClearPrefill = onClearIncomingInvitePrefill,
+                    isRefreshingInvites = isRefreshingInvites,
+                    onRefreshInvites = onRefreshInvites,
+                    onLookupInviteDirect = onLookupInviteDirect,
                     onAcceptMatchedInvite = { matchedInvite, matchedPlant ->
                         onAcceptInvite(matchedInvite)
                         if (matchedPlant != PLANT_SCOPE_ALL) {
@@ -1103,9 +1230,9 @@ fun TeamAccessScreen(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "Signed-in Account: $signedInEmail",
+                                    text = "Signed-in Account: $signedInEmail (${if (isEmailVerified) "Verified" else "Unverified"})",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (isEmailVerified) MaterialTheme.colorScheme.onSurfaceVariant else GrainAmber
                                 )
                                 Text(
                                     text = "Firebase Project: $firebaseProjectId" +

@@ -106,12 +106,12 @@ import {
   resolveWorkspaceSelection,
   resolvedDispatchStatus,
   todayIsoDate
-} from "./operations.js?v=20261204c";
+} from "./operations.js?v=20261204d";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261204c";
+} from "./snapshot.js?v=20261204d";
 import {
   escapeHtml,
   formatNum,
@@ -131,7 +131,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261204c";
+} from "./views.js?v=20261204d";
 import {
   closeModal,
   openAdjustRawModal,
@@ -156,7 +156,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261204c";
+} from "./modals.js?v=20261204d";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -1376,7 +1376,102 @@ function subscribeUserInvites(user) {
         applyInviteSnapshotDocs(user, snap.docs);
       }
     })
-    .catch(() => {});
+    .catch((err) => {
+      console.warn("Initial invite getDocs error:", err);
+      if (!state.myInvites.length) {
+        state.workspaceSync.inviteError = err?.message || "Could not check shared workspace invites.";
+        render();
+      }
+    });
+}
+
+async function refreshUserInvitesNow({ showToastOnResult = false } = {}) {
+  const user = state.user;
+  if (!user) return [];
+  const emailLower = (user.email || "").trim().toLowerCase();
+  if (!emailLower) return [];
+  const q = query(collection(db, "workspace_invites"), where("memberEmail", "==", emailLower));
+  try {
+    const snap = await getDocs(q);
+    applyInviteSnapshotDocs(user, snap.docs);
+    if (showToastOnResult) {
+      const pendingCount = getPendingInvitesForMe().length;
+      showToast(
+        pendingCount
+          ? `Found ${pendingCount} pending invite(s) for ${emailLower}.`
+          : `Checked invites for ${emailLower} — none pending in ${FIRESTORE_PROJECT_ID}.`
+      );
+    }
+    return state.myInvites;
+  } catch (err) {
+    console.warn("Manual invite refresh error:", err);
+    state.workspaceSync.inviteError = err?.message || "Could not refresh shared workspace invites.";
+    render();
+    if (showToastOnResult) {
+      showToast(state.workspaceSync.inviteError);
+    }
+    return state.myInvites;
+  }
+}
+
+async function lookupInviteDirectlyWeb(rawInput) {
+  const user = state.user;
+  const emailLower = (user?.email || "").trim().toLowerCase();
+  const trimmed = String(rawInput || "").trim();
+  if (!user || !emailLower || !trimmed) return null;
+
+  const isUrlOrQuery =
+    trimmed.includes("://") ||
+    trimmed.includes("?") ||
+    trimmed.includes("invite=") ||
+    trimmed.includes("code=") ||
+    trimmed.includes("workspace=");
+  const searchPart = isUrlOrQuery
+    ? (trimmed.includes("?") ? trimmed.slice(trimmed.indexOf("?")) : `?${trimmed}`)
+    : "";
+  const parsed = isUrlOrQuery ? parseInviteQueryParams(searchPart) : null;
+
+  let explicitInviteId = "";
+  if (parsed?.inviteId) explicitInviteId = parsed.inviteId;
+  else if (trimmed.startsWith("inv_")) explicitInviteId = trimmed;
+  else if (parsed?.workspaceOwnerId) {
+    explicitInviteId = await buildInviteDocId(parsed.workspaceOwnerId, emailLower);
+  }
+
+  if (explicitInviteId) {
+    const rootSnap = await getDoc(doc(db, "workspace_invites", explicitInviteId)).catch(() => null);
+    if (rootSnap?.exists()) {
+      const inv = { id: rootSnap.id, ...rootSnap.data() };
+      if ((inv.memberEmail || "").trim().toLowerCase() === emailLower) {
+        if (!state.myInvites.some((i) => i.id === inv.id)) {
+          state.myInvites = [...state.myInvites, inv];
+        }
+        return {
+          invite: inv,
+          plantSection: normalizePlantSectionTarget(parsed?.plant || extractPlantFromWorkspaceName(inv.workspaceName))
+        };
+      }
+    }
+    if (parsed?.workspaceOwnerId) {
+      const wsSnap = await getDoc(
+        doc(db, "users", parsed.workspaceOwnerId, "team_invites", explicitInviteId)
+      ).catch(() => null);
+      if (wsSnap?.exists()) {
+        const wsEmail = (wsSnap.data()?.memberEmail || "").trim().toLowerCase();
+        if (wsEmail === emailLower) {
+          throw new Error(
+            "Invite was found in the workspace owner's list, but its root workspace_invites record is missing. Ask the Admin to re-send/save the invite once."
+          );
+        }
+      }
+    }
+    if (parsed?.email && parsed.email !== emailLower) {
+      throw new Error(`This invite link is addressed to ${parsed.email}, but you are signed in as ${emailLower}.`);
+    }
+  }
+
+  await refreshUserInvitesNow({ showToastOnResult: false });
+  return findMatchingInviteByCodeOrLink(state.myInvites, trimmed);
 }
 
 async function acceptInvite(invite, plantOverride = "") {
@@ -1620,8 +1715,19 @@ async function commitWorkspaceInvite({
 
   const batch = writeBatch(db);
   const existingData = wsSnap?.exists() ? wsSnap.data() : rootSnap?.exists() ? rootSnap.data() : null;
+  let existingMemberExists = false;
+  if (existingData?.memberUid && existingData.memberUid !== ownerId) {
+    const memberRef = doc(db, "users", ownerId, "team_members", existingData.memberUid);
+    const memberSnap = await getDoc(memberRef).catch(() => null);
+    existingMemberExists = Boolean(memberSnap?.exists());
+    if (existingMemberExists) {
+      batch.update(memberRef, buildMemberRoleUpdatePayload(pass.role, serverTimestamp()));
+    }
+  }
+
   const adminUpdateFields = {
     role: pass.role,
+    status: existingMemberExists ? "Active" : "Pending",
     memberDisplayName: pass.memberDisplayName,
     workspaceName: pass.workspaceName,
     invitedByEmail: pass.firestorePayload.invitedByEmail,
@@ -1633,14 +1739,6 @@ async function commitWorkspaceInvite({
 
   if (wsSnap?.exists()) batch.update(wsInvRef, adminUpdateFields);
   else batch.set(wsInvRef, pass.firestorePayload);
-
-  if (existingData?.memberUid) {
-    const memberRef = doc(db, "users", ownerId, "team_members", existingData.memberUid);
-    const memberSnap = await getDoc(memberRef).catch(() => null);
-    if (memberSnap?.exists()) {
-      batch.update(memberRef, buildMemberRoleUpdatePayload(pass.role, serverTimestamp()));
-    }
-  }
 
   await batch.commit();
   state.generatedPendingInvite = pass;
@@ -4157,11 +4255,23 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
   // Team & Access bindings
   const refreshWsBtn = document.getElementById("refresh-workspaces-btn");
   if (refreshWsBtn) {
-    refreshWsBtn.onclick = () => {
+    refreshWsBtn.onclick = async () => {
       if (state.user) {
         subscribeUserInvites(state.user);
         subscribeWorkspace(state.activeWorkspaceOwnerId || state.user.uid, { persistChoice: false });
-        showToast("Refreshed live Firestore sync & shared workspaces.");
+        await refreshUserInvitesNow({ showToastOnResult: true });
+      }
+    };
+  }
+
+  const refreshInvitesBtn = document.getElementById("refresh-invites-btn");
+  if (refreshInvitesBtn) {
+    refreshInvitesBtn.onclick = async () => {
+      if (state.user) {
+        refreshInvitesBtn.disabled = true;
+        refreshInvitesBtn.textContent = "Checking...";
+        await refreshUserInvitesNow({ showToastOnResult: true });
+        render();
       }
     };
   }
@@ -4198,13 +4308,34 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
     joinByCodeForm.onsubmit = async (e) => {
       e.preventDefault();
       const raw = document.getElementById("join-code-input")?.value || "";
-      const match = findMatchingInviteByCodeOrLink(state.myInvites, raw);
+      const submitBtn = document.getElementById("join-by-code-btn");
+      let match = findMatchingInviteByCodeOrLink(state.myInvites, raw);
+      if (!match) {
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Checking...";
+        }
+        try {
+          match = await lookupInviteDirectlyWeb(raw);
+        } catch (err) {
+          showToast(err?.message || "Failed to look up invite.");
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Join by Code / Link";
+          }
+          return;
+        }
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Join by Code / Link";
+        }
+      }
       if (!match) {
         const pendingCount = getPendingInvitesForMe().length;
         showToast(
           pendingCount
             ? "No pending invite matched that code/link. Check the code or click Accept & Switch above."
-            : `No invite for ${state.user?.email || "your email"} matched that code/link.`
+            : `No invite for ${state.user?.email || "your email"} matched that code/link in ${FIRESTORE_PROJECT_ID}.`
         );
         return;
       }

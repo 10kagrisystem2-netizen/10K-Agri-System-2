@@ -23,7 +23,7 @@ import {
   resolvedDispatchStatus,
   resolveRole,
   todayIsoDate
-} from "./operations.js?v=20261204c";
+} from "./operations.js?v=20261204d";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -2344,6 +2344,7 @@ export function renderTeamTab(state, activeRole, {
         <div class="join-code-row">
           <input id="join-code-input" type="text" placeholder="Paste invite code (10K-...) or full invite URL..." />
           <button id="join-by-code-btn" type="submit" class="btn btn-primary btn-sm">Join by Code / Link</button>
+          <button id="refresh-invites-btn" type="button" class="btn btn-sm">Refresh Invites</button>
         </div>
       </form>
 
