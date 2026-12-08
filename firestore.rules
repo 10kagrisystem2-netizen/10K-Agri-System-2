@@ -286,6 +286,7 @@ service cloud.firestore {
 
     match /workspace_invites/{inviteId} {
       allow get: if isSignedIn() && isValidId(inviteId) && (
+        resource == null ||
         request.auth.uid == existing().workspaceOwnerId ||
         isWorkspaceAdmin(existing().workspaceOwnerId) ||
         (hasVerifiedEmail() && existing().memberEmail == authEmailLower())
@@ -312,7 +313,8 @@ service cloud.firestore {
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
                          (isWorkspaceAdmin(existing().workspaceOwnerId) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'memberDisplayName', 'workspaceName', 'invitedByEmail', 'updatedAt'])) ||
+                          (incoming().memberUid == existing().memberUid || incoming().memberUid == '') &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'memberUid', 'memberDisplayName', 'workspaceName', 'ownerEmail', 'invitedByEmail', 'updatedAt'])) ||
                          (hasVerifiedEmail() &&
                           existing().memberEmail == authEmailLower() &&
                           existing().status == 'Pending' &&
@@ -322,6 +324,7 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'memberUid', 'memberDisplayName', 'updatedAt']))
                        );
       allow delete: if isSignedIn() && isValidId(inviteId) && (
+        resource == null ||
         isWorkspaceAdmin(existing().workspaceOwnerId) ||
         (hasVerifiedEmail() && existing().memberEmail == authEmailLower())
       );
@@ -329,7 +332,11 @@ service cloud.firestore {
 
     match /users/{userId}/team_invites/{inviteId} {
       allow list: if canReadWorkspace(userId);
-      allow get: if isValidId(inviteId) && (canReadWorkspace(userId) || (hasVerifiedEmail() && existing().memberEmail == authEmailLower()));
+      allow get: if isSignedIn() && isValidId(inviteId) && (
+        resource == null ||
+        canReadWorkspace(userId) ||
+        (hasVerifiedEmail() && existing().memberEmail == authEmailLower())
+      );
       allow create: if isWorkspaceAdmin(userId) && isValidId(inviteId) &&
                        isValidWorkspaceInvite(incoming()) &&
                        incoming().workspaceOwnerId == userId &&
@@ -349,7 +356,8 @@ service cloud.firestore {
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
                          (isWorkspaceAdmin(userId) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'memberDisplayName', 'workspaceName', 'invitedByEmail', 'updatedAt'])) ||
+                          (incoming().memberUid == existing().memberUid || incoming().memberUid == '') &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'memberUid', 'memberDisplayName', 'workspaceName', 'ownerEmail', 'invitedByEmail', 'updatedAt'])) ||
                          (hasVerifiedEmail() &&
                           existing().memberEmail == authEmailLower() &&
                           existing().status == 'Pending' &&
@@ -358,7 +366,8 @@ service cloud.firestore {
                           incoming().role == existing().role &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'memberUid', 'memberDisplayName', 'updatedAt']))
                        );
-      allow delete: if isValidId(inviteId) && (
+      allow delete: if isSignedIn() && isValidId(inviteId) && (
+        resource == null ||
         isWorkspaceAdmin(userId) ||
         (hasVerifiedEmail() && existing().memberEmail == authEmailLower())
       );
@@ -366,7 +375,7 @@ service cloud.firestore {
 
     match /users/{userId}/team_members/{memberUid} {
       allow list: if canReadWorkspace(userId);
-      allow get: if isValidId(memberUid) && (canReadWorkspace(userId) || isOwner(memberUid));
+      allow get: if isSignedIn() && isValidId(memberUid) && (canReadWorkspace(userId) || isOwner(memberUid));
       allow create: if isValidId(memberUid) &&
                        memberUid != userId &&
                        incoming().userId == memberUid &&
@@ -399,7 +408,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'updatedAt']);
-      allow delete: if isValidId(memberUid) && (isWorkspaceAdmin(userId) || isOwner(memberUid));
+      allow delete: if isSignedIn() && isValidId(memberUid) && (isWorkspaceAdmin(userId) || isOwner(memberUid));
     }
 
     match /users/{userId}/skus/{skuId} {

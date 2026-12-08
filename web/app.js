@@ -106,12 +106,12 @@ import {
   resolveWorkspaceSelection,
   resolvedDispatchStatus,
   todayIsoDate
-} from "./operations.js?v=20261204d";
+} from "./operations.js?v=20261204e";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261204d";
+} from "./snapshot.js?v=20261204e";
 import {
   escapeHtml,
   formatNum,
@@ -131,7 +131,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261204d";
+} from "./views.js?v=20261204e";
 import {
   closeModal,
   openAdjustRawModal,
@@ -156,7 +156,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261204d";
+} from "./modals.js?v=20261204e";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -217,6 +217,7 @@ const state = {
   generatedPendingInvite: null,
   lastSharedWorkspaceId: "",
   deepLinkApplied: false,
+  deepLinkLookupAttempted: false,
   updatingAccessKeys: new Set(),
   unsubInvites: null,
   unsubWorkspace: [],
@@ -1142,15 +1143,15 @@ function writeExplicitWorkspaceForUser(uid, ownerId) {
 
 async function repairMissingMemberRecordIfActiveInvite(ownerId) {
   const user = state.user;
-  if (!user || !ownerId || ownerId === user.uid) return;
+  if (!user || !ownerId || ownerId === user.uid) return false;
   const activeInv = state.myInvites.find(
     (inv) => inv.status === "Active" && inv.workspaceOwnerId === ownerId
   );
-  if (!activeInv) return;
+  if (!activeInv) return false;
   try {
     const memberRef = doc(db, "users", ownerId, "team_members", user.uid);
-    const snap = await getDoc(memberRef);
-    if (snap.exists()) return;
+    const snap = await getDoc(memberRef).catch(() => null);
+    if (snap?.exists()) return false;
     const emailLower = (user.email || "").trim().toLowerCase();
     const displayName = (user.displayName || activeInv.memberDisplayName || emailLower.split("@")[0] || "Member").slice(0, 120);
     await setDoc(memberRef, {
@@ -1164,8 +1165,10 @@ async function repairMissingMemberRecordIfActiveInvite(ownerId) {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
+    return true;
   } catch (err) {
     console.warn("Auto-repair team_members skipped:", err);
+    return false;
   }
 }
 
@@ -1288,7 +1291,11 @@ function subscribeWorkspace(ownerId, { persistChoice = false } = {}) {
         state.myMemberRecord = snap.exists() ? snap.data() : null;
         if (!snap.exists() && !repairedOnce) {
           repairedOnce = true;
-          repairMissingMemberRecordIfActiveInvite(ownerId);
+          repairMissingMemberRecordIfActiveInvite(ownerId).then((repaired) => {
+            if (repaired && state.activeWorkspaceOwnerId === ownerId) {
+              subscribeWorkspace(ownerId, { persistChoice: false });
+            }
+          });
         }
         render();
       },
@@ -1318,6 +1325,26 @@ function applyInviteSnapshotDocs(user, docs = []) {
     deepLinkParams
   });
   state.pinnedPendingInviteId = resolution.pinnedPendingInvite?.id || "";
+
+  if (
+    !state.deepLinkLookupAttempted &&
+    (deepLinkParams.inviteId || deepLinkParams.workspaceOwnerId) &&
+    resolution.linkedOwnerPendingJoin &&
+    !resolution.pinnedPendingInvite
+  ) {
+    state.deepLinkLookupAttempted = true;
+    const rawDeepLink = deepLinkParams.inviteId || window.location.search;
+    lookupInviteDirectlyWeb(rawDeepLink)
+      .then((matched) => {
+        if (matched?.invite) {
+          state.pinnedPendingInviteId = matched.invite.id;
+          render();
+        }
+      })
+      .catch((err) => {
+        if (err?.message) showToast(err.message);
+      });
+  }
 
   const workspaces = getAvailableWorkspaces();
   const currentValid = workspaces.some((w) => w.workspaceOwnerId === state.activeWorkspaceOwnerId);
@@ -1478,16 +1505,35 @@ async function acceptInvite(invite, plantOverride = "") {
   const user = state.user;
   if (!user) return;
   const emailLower = (user.email || "").trim().toLowerCase();
-  const ownerId = invite.workspaceOwnerId;
+  const ownerId = String(invite.workspaceOwnerId || "").trim();
+  if (!ownerId || ownerId === user.uid) {
+    throw new Error("You already own this workspace.");
+  }
   const displayName = (user.displayName || invite.memberDisplayName || emailLower.split("@")[0] || "Member").slice(0, 120);
 
   const memberRef = doc(db, "users", ownerId, "team_members", user.uid);
   const rootInvRef = doc(db, "workspace_invites", invite.id);
   const wsInvRef = doc(db, "users", ownerId, "team_invites", invite.id);
 
-  const [memberSnap, wsInvSnap] = await Promise.all([getDoc(memberRef), getDoc(wsInvRef)]);
+  const [memberSnap, rootSnap, wsInvSnap] = await Promise.all([
+    getDoc(memberRef).catch(() => null),
+    getDoc(rootInvRef).catch(() => null),
+    getDoc(wsInvRef).catch(() => null)
+  ]);
+
+  if (rootSnap && !rootSnap.exists() && !memberSnap?.exists()) {
+    throw new Error("This workspace invite no longer exists or was cancelled by the Admin. Ask the Admin to send a fresh invite.");
+  }
+
+  const rootIsPending = rootSnap
+    ? rootSnap.exists() && rootSnap.data()?.status === "Pending"
+    : invite.status === "Pending";
+  const wsIsPending = Boolean(wsInvSnap?.exists() && wsInvSnap.data()?.status === "Pending");
+
   const batch = writeBatch(db);
-  if (!memberSnap.exists()) {
+  let hasWrites = false;
+  if (!memberSnap?.exists()) {
+    hasWrites = true;
     batch.set(memberRef, {
       userId: user.uid,
       workspaceOwnerId: ownerId,
@@ -1500,21 +1546,42 @@ async function acceptInvite(invite, plantOverride = "") {
       updatedAt: serverTimestamp()
     });
   }
-  batch.update(rootInvRef, {
+  const inviteUpdate = {
     status: "Active",
     memberUid: user.uid,
     memberDisplayName: displayName,
     updatedAt: serverTimestamp()
-  });
-  if (wsInvSnap.exists()) {
-    batch.update(wsInvRef, {
-      status: "Active",
-      memberUid: user.uid,
-      memberDisplayName: displayName,
-      updatedAt: serverTimestamp()
-    });
+  };
+  if (rootIsPending) {
+    hasWrites = true;
+    batch.update(rootInvRef, inviteUpdate);
   }
-  await batch.commit();
+  if (wsIsPending) {
+    hasWrites = true;
+    batch.update(wsInvRef, inviteUpdate);
+  }
+  if (hasWrites) {
+    try {
+      await batch.commit();
+    } catch (err) {
+      if (err?.code === "permission-denied") {
+        throw new Error(
+          `Permission denied joining this invite link for ${emailLower}. Make sure you signed in with the exact invited Google account (${invite.memberEmail || emailLower}) and the invite is still Pending.`
+        );
+      }
+      throw err;
+    }
+  }
+  const activated = {
+    ...invite,
+    status: "Active",
+    memberUid: user.uid,
+    memberDisplayName: displayName
+  };
+  state.myInvites = state.myInvites.some((i) => i.id === invite.id)
+    ? state.myInvites.map((i) => (i.id === invite.id ? activated : i))
+    : [...state.myInvites, activated];
+
   const targetPlant = normalizePlantSectionTarget(
     plantOverride || extractPlantFromWorkspaceName(invite.workspaceName)
   );
@@ -1533,11 +1600,31 @@ async function declineOrLeaveInvite(invite) {
   const user = state.user;
   if (!user) return;
   const ownerId = invite.workspaceOwnerId;
+  const memberRef = doc(db, "users", ownerId, "team_members", user.uid);
+  const rootInvRef = doc(db, "workspace_invites", invite.id);
+  const wsInvRef = doc(db, "users", ownerId, "team_invites", invite.id);
+  const [memberSnap, rootSnap, wsSnap] = await Promise.all([
+    getDoc(memberRef).catch(() => null),
+    getDoc(rootInvRef).catch(() => null),
+    getDoc(wsInvRef).catch(() => null)
+  ]);
   const batch = writeBatch(db);
-  batch.delete(doc(db, "users", ownerId, "team_members", user.uid));
-  batch.delete(doc(db, "workspace_invites", invite.id));
-  batch.delete(doc(db, "users", ownerId, "team_invites", invite.id));
-  await batch.commit();
+  let hasDeletes = false;
+  if (memberSnap?.exists() && user.uid !== ownerId) {
+    hasDeletes = true;
+    batch.delete(memberRef);
+  }
+  if (!rootSnap || rootSnap.exists()) {
+    hasDeletes = true;
+    batch.delete(rootInvRef);
+  }
+  if (!wsSnap || wsSnap.exists()) {
+    hasDeletes = true;
+    batch.delete(wsInvRef);
+  }
+  if (hasDeletes) {
+    await batch.commit();
+  }
   showToast("Left shared workspace.");
   if (state.activeWorkspaceOwnerId === ownerId) {
     subscribeWorkspace(user.uid, { persistChoice: true });
@@ -1728,11 +1815,15 @@ async function commitWorkspaceInvite({
   const adminUpdateFields = {
     role: pass.role,
     status: existingMemberExists ? "Active" : "Pending",
+    memberUid: existingMemberExists ? existingData.memberUid : "",
     memberDisplayName: pass.memberDisplayName,
     workspaceName: pass.workspaceName,
     invitedByEmail: pass.firestorePayload.invitedByEmail,
     updatedAt: serverTimestamp()
   };
+  if (pass.firestorePayload.ownerEmail) {
+    adminUpdateFields.ownerEmail = pass.firestorePayload.ownerEmail;
+  }
 
   if (rootSnap?.exists()) batch.update(rootInvRef, adminUpdateFields);
   else batch.set(rootInvRef, pass.firestorePayload);
@@ -1740,7 +1831,16 @@ async function commitWorkspaceInvite({
   if (wsSnap?.exists()) batch.update(wsInvRef, adminUpdateFields);
   else batch.set(wsInvRef, pass.firestorePayload);
 
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (err) {
+    if (err?.code === "permission-denied") {
+      throw new Error(
+        `Permission denied saving invite for ${pass.memberEmail}. Verify you have Admin access to workspace ${ownerId.slice(0, 8)}... in project ${FIRESTORE_PROJECT_ID}.`
+      );
+    }
+    throw err;
+  }
   state.generatedPendingInvite = pass;
   logBreadcrumb({
     category: "System",
@@ -4349,7 +4449,11 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
             : "Switched to shared workspace."
         );
       } else {
-        await acceptInvite(invite, plantSection);
+        try {
+          await acceptInvite(invite, plantSection);
+        } catch (err) {
+          showToast(err?.message || "Failed to accept workspace invite.");
+        }
       }
     };
   }
@@ -4529,15 +4633,32 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
 
   viewRoot.querySelectorAll("[data-cancel-invite]").forEach((btn) => {
     btn.onclick = async () => {
-      const invId = btn.dataset.cancelInvite;
-      const batch = writeBatch(db);
-      batch.delete(doc(db, "workspace_invites", invId));
-      batch.delete(doc(db, "users", ownerId, "team_invites", invId));
-      await batch.commit();
-      if (state.generatedPendingInvite?.inviteId === invId) {
-        state.generatedPendingInvite = null;
+      try {
+        const invId = btn.dataset.cancelInvite;
+        const rootRef = doc(db, "workspace_invites", invId);
+        const wsRef = doc(db, "users", ownerId, "team_invites", invId);
+        const [rootSnap, wsSnap] = await Promise.all([
+          getDoc(rootRef).catch(() => null),
+          getDoc(wsRef).catch(() => null)
+        ]);
+        const batch = writeBatch(db);
+        let hasDeletes = false;
+        if (!rootSnap || rootSnap.exists()) {
+          hasDeletes = true;
+          batch.delete(rootRef);
+        }
+        if (!wsSnap || wsSnap.exists()) {
+          hasDeletes = true;
+          batch.delete(wsRef);
+        }
+        if (hasDeletes) await batch.commit();
+        if (state.generatedPendingInvite?.inviteId === invId) {
+          state.generatedPendingInvite = null;
+        }
+        showToast("Invite cancelled.");
+      } catch (err) {
+        showToast(err?.message || "Failed to cancel invite.");
       }
-      showToast("Invite cancelled.");
     };
   });
 
@@ -4573,16 +4694,27 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
 
   viewRoot.querySelectorAll("[data-remove-member]").forEach((btn) => {
     btn.onclick = async () => {
-      const memberUid = btn.dataset.removeMember;
-      const invId = btn.dataset.inviteId;
-      const batch = writeBatch(db);
-      batch.delete(doc(db, "users", ownerId, "team_members", memberUid));
-      if (invId) {
-        batch.delete(doc(db, "workspace_invites", invId));
-        batch.delete(doc(db, "users", ownerId, "team_invites", invId));
+      try {
+        const memberUid = btn.dataset.removeMember;
+        const invId = btn.dataset.inviteId;
+        const memberRef = doc(db, "users", ownerId, "team_members", memberUid);
+        const batch = writeBatch(db);
+        batch.delete(memberRef);
+        if (invId) {
+          const rootRef = doc(db, "workspace_invites", invId);
+          const wsRef = doc(db, "users", ownerId, "team_invites", invId);
+          const [rootSnap, wsSnap] = await Promise.all([
+            getDoc(rootRef).catch(() => null),
+            getDoc(wsRef).catch(() => null)
+          ]);
+          if (!rootSnap || rootSnap.exists()) batch.delete(rootRef);
+          if (!wsSnap || wsSnap.exists()) batch.delete(wsRef);
+        }
+        await batch.commit();
+        showToast("Team member removed.");
+      } catch (err) {
+        showToast(err?.message || "Failed to remove team member.");
       }
-      await batch.commit();
-      showToast("Team member removed.");
     };
   });
 

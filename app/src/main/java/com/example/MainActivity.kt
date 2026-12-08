@@ -631,6 +631,15 @@ private fun WorkspaceHost(
                 scope.launch {
                     workspaceRepo.acceptWorkspaceInvite(invite)
                         .onSuccess {
+                            val activated = invite.copy(
+                                status = WorkspaceInviteStatus.ACTIVE.label,
+                                memberUid = signedInUid
+                            )
+                            myInvites = if (myInvites.any { it.id == invite.id }) {
+                                myInvites.map { if (it.id == invite.id) activated else it }
+                            } else {
+                                myInvites + activated
+                            }
                             TabPreferencesStore.saveSelectedWorkspaceOwnerId(context, signedInUid, invite.workspaceOwnerId)
                             workspaceBannerToast = "Joined ${invite.workspaceName.ifBlank { "Bulacan Plant" }} as ${invite.resolvedRole().label}."
                         }

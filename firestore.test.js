@@ -1507,3 +1507,162 @@ test("Feed BOM allows up to 200 material lines so all catalog + user materials c
     })
   );
 });
+
+test("Invite link lookup, missing team_invites accept, and Admin re-invite permissions work without PERMISSION_DENIED", async () => {
+  const EVE_UID = "eve_bulacan_5";
+  const DAN_UID = "dan_bulacan_4";
+  const assert = require("node:assert/strict");
+  const ts = new Date(Date.now() - 2000);
+
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@10kfeeds.ph", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@10kfeeds.ph", email_verified: true }).firestore();
+  const danDb = testEnv.authenticatedContext(DAN_UID, { email: "dan@10kfeeds.ph", email_verified: true }).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID, { email: "eve@10kfeeds.ph", email_verified: true }).firestore();
+
+  const missingInviteId = "inv_alice_missing_01";
+
+  // Unauthenticated cannot read or delete missing invite docs
+  await assertFails(anonDb.collection("workspace_invites").doc(missingInviteId).get());
+  await assertFails(anonDb.collection(`users/${ALICE_UID}/team_invites`).doc(missingInviteId).get());
+  await assertFails(anonDb.collection("workspace_invites").doc(missingInviteId).delete());
+
+  // Signed-in users get exists == false (not PERMISSION_DENIED) on non-existent invite docs
+  const missingRootSnap = await assertSucceeds(bobDb.collection("workspace_invites").doc(missingInviteId).get());
+  assert.equal(missingRootSnap.exists, false);
+  const missingSubSnap = await assertSucceeds(bobDb.collection(`users/${ALICE_UID}/team_invites`).doc(missingInviteId).get());
+  assert.equal(missingSubSnap.exists, false);
+
+  // Alice creates ONLY root workspace_invites doc (simulating missing users/{owner}/team_invites doc)
+  const bobInviteId = "inv_alice_bob_link";
+  await assertSucceeds(
+    aliceDb.collection("workspace_invites").doc(bobInviteId).set({
+      workspaceOwnerId: ALICE_UID,
+      workspaceName: "Bulacan Plant • SAN ROQUE",
+      ownerEmail: "alice@10kfeeds.ph",
+      memberEmail: "bob@10kfeeds.ph",
+      memberDisplayName: "Bob Link",
+      role: "Operator",
+      status: "Pending",
+      memberUid: "",
+      invitedByEmail: "alice@10kfeeds.ph",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Cross-user outsider Eve still CANNOT read existing invite doc
+  await assertFails(eveDb.collection("workspace_invites").doc(bobInviteId).get());
+
+  // Bob checks users/{ALICE}/team_invites/{bobInviteId} (missing -> exists=false, no error) and accepts root invite
+  const wsCheck = await assertSucceeds(bobDb.collection(`users/${ALICE_UID}/team_invites`).doc(bobInviteId).get());
+  assert.equal(wsCheck.exists, false);
+
+  await assertSucceeds(
+    bobDb.collection(`users/${ALICE_UID}/team_members`).doc(BOB_UID).set({
+      userId: BOB_UID,
+      workspaceOwnerId: ALICE_UID,
+      inviteId: bobInviteId,
+      email: "bob@10kfeeds.ph",
+      displayName: "Bob Link",
+      role: "Operator",
+      invitedByEmail: "alice@10kfeeds.ph",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("workspace_invites").doc(bobInviteId).update({
+      status: "Active",
+      memberUid: BOB_UID,
+      memberDisplayName: "Bob Link",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Alice removes Bob from team_members (leaving workspace_invites behind), then re-invites Bob cleanly resetting memberUid -> ''
+  await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/team_members`).doc(BOB_UID).delete());
+  await assertSucceeds(
+    aliceDb.collection("workspace_invites").doc(bobInviteId).update({
+      role: "Admin",
+      status: "Pending",
+      memberUid: "",
+      memberDisplayName: "Bob Reinvited",
+      workspaceName: "Bulacan Plant • All Plants",
+      ownerEmail: "alice@10kfeeds.ph",
+      invitedByEmail: "alice@10kfeeds.ph",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Dan (delegated Admin) can accept invite and create a new invite on Alice's workspace
+  const danInviteId = "inv_alice_dan_admin";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("workspace_invites").doc(danInviteId).set({
+      workspaceOwnerId: ALICE_UID,
+      workspaceName: "Bulacan Plant",
+      ownerEmail: "alice@10kfeeds.ph",
+      memberEmail: "dan@10kfeeds.ph",
+      memberDisplayName: "Dan Admin",
+      role: "Admin",
+      status: "Active",
+      memberUid: DAN_UID,
+      invitedByEmail: "alice@10kfeeds.ph",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection(`users/${ALICE_UID}/team_members`).doc(DAN_UID).set({
+      userId: DAN_UID,
+      workspaceOwnerId: ALICE_UID,
+      inviteId: danInviteId,
+      email: "dan@10kfeeds.ph",
+      displayName: "Dan Admin",
+      role: "Admin",
+      invitedByEmail: "alice@10kfeeds.ph",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Delegated Admin Dan checks a non-existent invite first, then creates root + subcollection invite for Eve
+  const eveInviteId = "inv_alice_eve_link";
+  await assertSucceeds(danDb.collection("workspace_invites").doc(eveInviteId).get());
+  await assertSucceeds(danDb.collection(`users/${ALICE_UID}/team_invites`).doc(eveInviteId).get());
+  await assertSucceeds(
+    danDb.collection("workspace_invites").doc(eveInviteId).set({
+      workspaceOwnerId: ALICE_UID,
+      workspaceName: "Bulacan Plant • PANDACAQUI",
+      ownerEmail: "alice@10kfeeds.ph",
+      memberEmail: "eve@10kfeeds.ph",
+      memberDisplayName: "Eve Viewer",
+      role: "Viewer",
+      status: "Pending",
+      memberUid: "",
+      invitedByEmail: "dan@10kfeeds.ph",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    danDb.collection(`users/${ALICE_UID}/team_invites`).doc(eveInviteId).set({
+      workspaceOwnerId: ALICE_UID,
+      workspaceName: "Bulacan Plant • PANDACAQUI",
+      ownerEmail: "alice@10kfeeds.ph",
+      memberEmail: "eve@10kfeeds.ph",
+      memberDisplayName: "Eve Viewer",
+      role: "Viewer",
+      status: "Pending",
+      memberUid: "",
+      invitedByEmail: "dan@10kfeeds.ph",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  // Delegated Admin Dan can list users/{owner}/team_invites for Alice's workspace
+  await assertSucceeds(danDb.collection(`users/${ALICE_UID}/team_invites`).get());
+  // Deleting missing team_invites doc cleanly no-ops for recipient while existing invite cannot be deleted by non-recipient outsider
+  await assertFails(bobDb.collection("workspace_invites").doc(eveInviteId).delete());
+  await assertSucceeds(eveDb.collection(`users/${ALICE_UID}/team_invites`).doc(missingInviteId).delete());
+});
+

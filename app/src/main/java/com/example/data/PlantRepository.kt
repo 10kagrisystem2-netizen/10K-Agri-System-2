@@ -2869,19 +2869,26 @@ class PlantRepository(
             } else {
                 false
             }
+            val existingOwnerEmail = existingWsInvite?.getString("ownerEmail")?.trim()?.lowercase().orEmpty()
+                .ifBlank { existingRootInvite?.getString("ownerEmail")?.trim()?.lowercase().orEmpty() }
+            val resolvedUpdateOwnerEmail = cleanOwnerEmail.ifBlank { existingOwnerEmail }
             val resolvedStatus = if (memberExists) {
                 WorkspaceInviteStatus.ACTIVE.label
             } else {
                 WorkspaceInviteStatus.PENDING.label
             }
-            val updateMap = mapOf(
-                "role" to role.label,
-                "status" to resolvedStatus,
-                "memberDisplayName" to cleanDisplayName,
-                "workspaceName" to cleanWorkspaceName,
-                "invitedByEmail" to inviterEmail,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
+            val updateMap = buildMap<String, Any> {
+                put("role", role.label)
+                put("status", resolvedStatus)
+                put("memberUid", if (memberExists) existingMemberUid else "")
+                put("memberDisplayName", cleanDisplayName)
+                put("workspaceName", cleanWorkspaceName)
+                if (resolvedUpdateOwnerEmail.isNotEmpty()) {
+                    put("ownerEmail", resolvedUpdateOwnerEmail)
+                }
+                put("invitedByEmail", inviterEmail)
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
             val createMap = mapOf(
                 "workspaceOwnerId" to cleanOwnerId,
                 "workspaceName" to cleanWorkspaceName,
@@ -3055,12 +3062,36 @@ class PlantRepository(
             val rootInviteRef = db.collection("workspace_invites").document(invite.id)
             val wsInviteRef = userDoc(ownerId).collection("team_invites").document(invite.id)
 
-            val memberExists = memberRef.get().await().exists()
-            val wsInviteExists = try {
-                wsInviteRef.get().await().exists()
+            val memberExists = try {
+                memberRef.get().await().exists()
             } catch (_: Exception) {
                 false
             }
+            val rootInviteSnap = try {
+                rootInviteRef.get().await()
+            } catch (_: Exception) {
+                null
+            }
+            val wsInviteSnap = try {
+                wsInviteRef.get().await()
+            } catch (_: Exception) {
+                null
+            }
+            if (rootInviteSnap != null && !rootInviteSnap.exists() && !memberExists) {
+                return Result.failure(
+                    IllegalStateException("This workspace invite no longer exists or was cancelled by the Admin. Ask the Admin to send a fresh invite.")
+                )
+            }
+
+            val rootStatus = rootInviteSnap?.getString("status")?.trim().orEmpty()
+            val wsStatus = wsInviteSnap?.getString("status")?.trim().orEmpty()
+            val rootIsPending = if (rootInviteSnap != null) {
+                rootInviteSnap.exists() && rootStatus.equals(WorkspaceInviteStatus.PENDING.label, ignoreCase = true)
+            } else {
+                invite.resolvedStatus() == WorkspaceInviteStatus.PENDING
+            }
+            val wsIsPending = wsInviteSnap?.exists() == true &&
+                wsStatus.equals(WorkspaceInviteStatus.PENDING.label, ignoreCase = true)
 
             val batch = db.batch()
             var hasWrites = false
@@ -3081,18 +3112,19 @@ class PlantRepository(
                     )
                 )
             }
-            if (invite.resolvedStatus() == WorkspaceInviteStatus.PENDING) {
+            val inviteUpdate = mapOf(
+                "status" to WorkspaceInviteStatus.ACTIVE.label,
+                "memberUid" to uid,
+                "memberDisplayName" to displayName,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (rootIsPending) {
                 hasWrites = true
-                val inviteUpdate = mapOf(
-                    "status" to WorkspaceInviteStatus.ACTIVE.label,
-                    "memberUid" to uid,
-                    "memberDisplayName" to displayName,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
                 batch.update(rootInviteRef, inviteUpdate)
-                if (wsInviteExists) {
-                    batch.update(wsInviteRef, inviteUpdate)
-                }
+            }
+            if (wsIsPending) {
+                hasWrites = true
+                batch.update(wsInviteRef, inviteUpdate)
             }
             if (hasWrites) {
                 batch.commit().await()
