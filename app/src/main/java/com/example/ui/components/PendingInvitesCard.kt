@@ -335,6 +335,7 @@ fun PendingInvitesSectionCard(
     activeRole: WorkspaceRole,
     isWorkspaceOwner: Boolean,
     pendingInvites: List<WorkspaceInvite>,
+    acceptedInvites: List<WorkspaceInvite> = emptyList(),
     generatedPass: PendingInvitePass?,
     onGenerateInvite: (
         email: String,
@@ -395,12 +396,16 @@ fun PendingInvitesSectionCard(
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "Pending Invites (${pendingInvites.size})",
+                            text = if (acceptedInvites.isNotEmpty()) {
+                                "Pending Invites (${pendingInvites.size} pending • ${acceptedInvites.size} joined)"
+                            } else {
+                                "Pending Invites (${pendingInvites.size})"
+                            },
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
                     }
                     Text(
-                        text = "Generate unique plant-scoped invitation links/codes and track teammates awaiting sign-in.",
+                        text = "Generate unique plant-scoped invitation links/codes and track both pending and joined teammates.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -825,7 +830,11 @@ fun PendingInvitesSectionCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "No pending team invitations yet — use the generator above to create a plant-scoped invite link or code.",
+                        text = if (acceptedInvites.isNotEmpty()) {
+                            "No pending invites awaiting acceptance — ${acceptedInvites.size} invited teammate(s) have already joined (listed below and in Team Members)."
+                        } else {
+                            "No pending team invitations yet — use the generator above to create a plant-scoped invite link or code."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(14.dp)
@@ -838,6 +847,57 @@ fun PendingInvitesSectionCard(
                         invite = invite,
                         fallbackOwnerId = activeWorkspaceOwnerId,
                         canManageTeam = activeRole.canManageTeam,
+                        statusOverride = null,
+                        onCopyCode = { code ->
+                            val copied = copyReportTextToClipboard(context, "Invite Code", code)
+                            onShowMessage(if (copied) "Copied invite code: $code" else "Unable to copy code.")
+                        },
+                        onCopyLink = { link ->
+                            val copied = copyReportTextToClipboard(context, "Invite Link", link)
+                            onShowMessage(
+                                if (copied) "Copied invite link for ${invite.memberEmail}."
+                                else "Unable to copy link."
+                            )
+                        },
+                        onShareInvite = { title, shareText ->
+                            launchInviteShareSheet(
+                                context = context,
+                                title = title,
+                                shareText = shareText,
+                                onStatusMessage = onShowMessage
+                            )
+                        },
+                        onEmailInvite = { plantSection, code ->
+                            onLaunchEmailForInvite(
+                                invite.memberEmail,
+                                invite.memberDisplayName,
+                                invite.resolvedRole(),
+                                invite.workspaceOwnerId.ifBlank { activeWorkspaceOwnerId },
+                                invite.id,
+                                plantSection,
+                                code
+                            )
+                        },
+                        onShowQr = { pass -> activeQrPass = pass },
+                        onChangeRole = { newRole -> onUpdateInviteRole(invite, newRole) },
+                        onCancelInvite = { onRequestCancelInvite(invite) }
+                    )
+                }
+            }
+
+            if (acceptedInvites.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text(
+                    text = "Joined / Active Invites (${acceptedInvites.size})",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                acceptedInvites.forEach { invite ->
+                    PendingInviteRow(
+                        invite = invite,
+                        fallbackOwnerId = activeWorkspaceOwnerId,
+                        canManageTeam = activeRole.canManageTeam,
+                        statusOverride = "Joined • Active",
                         onCopyCode = { code ->
                             val copied = copyReportTextToClipboard(context, "Invite Code", code)
                             onShowMessage(if (copied) "Copied invite code: $code" else "Unable to copy code.")
@@ -896,6 +956,7 @@ private fun PendingInviteRow(
     invite: WorkspaceInvite,
     fallbackOwnerId: String,
     canManageTeam: Boolean,
+    statusOverride: String? = null,
     onCopyCode: (String) -> Unit,
     onCopyLink: (String) -> Unit,
     onShareInvite: (title: String, shareText: String) -> Unit,
@@ -947,7 +1008,7 @@ private fun PendingInviteRow(
             androidDeepLink = androidDeepLink
         )
     }
-    val deliveryLabel = when (invite.emailDeliveryStatus.trim().lowercase()) {
+    val deliveryLabel = statusOverride ?: when (invite.emailDeliveryStatus.trim().lowercase()) {
         "sent" -> "Email sent"
         "failed" -> "Email failed (tap Email)"
         else -> "Pending sign-in"

@@ -288,11 +288,13 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(inviteId) && (
         resource == null ||
         request.auth.uid == existing().workspaceOwnerId ||
+        request.auth.uid == existing().memberUid ||
         isWorkspaceAdmin(existing().workspaceOwnerId) ||
         (hasVerifiedEmail() && existing().memberEmail == authEmailLower())
       );
       allow list: if isSignedIn() && (
         request.auth.uid == existing().workspaceOwnerId ||
+        request.auth.uid == existing().memberUid ||
         (hasVerifiedEmail() && existing().memberEmail == authEmailLower())
       );
       allow create: if isSignedIn() && isValidId(inviteId) &&
@@ -325,6 +327,8 @@ service cloud.firestore {
                        );
       allow delete: if isSignedIn() && isValidId(inviteId) && (
         resource == null ||
+        request.auth.uid == existing().workspaceOwnerId ||
+        request.auth.uid == existing().memberUid ||
         isWorkspaceAdmin(existing().workspaceOwnerId) ||
         (hasVerifiedEmail() && existing().memberEmail == authEmailLower())
       );

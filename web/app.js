@@ -106,12 +106,12 @@ import {
   resolveWorkspaceSelection,
   resolvedDispatchStatus,
   todayIsoDate
-} from "./operations.js?v=20261204e";
+} from "./operations.js?v=20261204f";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261204e";
+} from "./snapshot.js?v=20261204f";
 import {
   escapeHtml,
   formatNum,
@@ -131,7 +131,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261204e";
+} from "./views.js?v=20261204f";
 import {
   closeModal,
   openAdjustRawModal,
@@ -156,7 +156,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261204e";
+} from "./modals.js?v=20261204f";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -1262,9 +1262,41 @@ function subscribeWorkspace(ownerId, { persistChoice = false } = {}) {
   attach("team_members", (list) => {
     state.teamMembers = list.sort((a, b) => (a.email || "").localeCompare(b.email || ""));
   });
+
+  let subTeamInvites = [];
+  let rootTeamInvites = [];
+  const syncMergedWorkspaceInvites = () => {
+    const merged = new Map();
+    for (const inv of rootTeamInvites) {
+      if (inv?.id) merged.set(inv.id, inv);
+    }
+    for (const inv of subTeamInvites) {
+      if (inv?.id) merged.set(inv.id, inv);
+    }
+    state.workspaceInvites = Array.from(merged.values()).sort((a, b) =>
+      (a.memberEmail || "").localeCompare(b.memberEmail || "")
+    );
+  };
+
   attach("team_invites", (list) => {
-    state.workspaceInvites = list.sort((a, b) => (a.memberEmail || "").localeCompare(b.memberEmail || ""));
+    subTeamInvites = list;
+    syncMergedWorkspaceInvites();
   });
+
+  if (state.user && ownerId === state.user.uid) {
+    const unsubRootInvites = onSnapshot(
+      query(collection(db, "workspace_invites"), where("workspaceOwnerId", "==", ownerId)),
+      (snap) => {
+        rootTeamInvites = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        syncMergedWorkspaceInvites();
+        render();
+      },
+      (err) => {
+        console.warn("Owner root workspace_invites snapshot error:", err);
+      }
+    );
+    state.unsubWorkspace.push(unsubRootInvites);
+  }
 
   const unsubSettings = onSnapshot(
     doc(userRef, "settings", "plant_state"),
@@ -1416,29 +1448,55 @@ async function refreshUserInvitesNow({ showToastOnResult = false } = {}) {
   const user = state.user;
   if (!user) return [];
   const emailLower = (user.email || "").trim().toLowerCase();
-  if (!emailLower) return [];
-  const q = query(collection(db, "workspace_invites"), where("memberEmail", "==", emailLower));
-  try {
-    const snap = await getDocs(q);
-    applyInviteSnapshotDocs(user, snap.docs);
-    if (showToastOnResult) {
-      const pendingCount = getPendingInvitesForMe().length;
-      showToast(
-        pendingCount
-          ? `Found ${pendingCount} pending invite(s) for ${emailLower}.`
-          : `Checked invites for ${emailLower} — none pending in ${FIRESTORE_PROJECT_ID}.`
-      );
+  if (!emailLower && !user.uid) return [];
+  const mergedDocs = new Map();
+  let emailErr = null;
+  if (emailLower) {
+    try {
+      const q = query(collection(db, "workspace_invites"), where("memberEmail", "==", emailLower));
+      const snap = await getDocs(q);
+      for (const d of snap.docs) mergedDocs.set(d.id, d);
+    } catch (err) {
+      emailErr = err;
     }
-    return state.myInvites;
-  } catch (err) {
-    console.warn("Manual invite refresh error:", err);
-    state.workspaceSync.inviteError = err?.message || "Could not refresh shared workspace invites.";
+  }
+  if (user.uid) {
+    try {
+      const uidQ = query(collection(db, "workspace_invites"), where("memberUid", "==", user.uid));
+      const uidSnap = await getDocs(uidQ);
+      for (const d of uidSnap.docs) {
+        if (!mergedDocs.has(d.id)) mergedDocs.set(d.id, d);
+      }
+    } catch (_) {
+      // Secondary UID check supplements joined memberships
+    }
+  }
+  if (emailErr && mergedDocs.size === 0) {
+    console.warn("Manual invite refresh error:", emailErr);
+    state.workspaceSync.inviteError = emailErr?.message || "Could not refresh shared workspace invites.";
     render();
     if (showToastOnResult) {
       showToast(state.workspaceSync.inviteError);
     }
     return state.myInvites;
   }
+  applyInviteSnapshotDocs(user, Array.from(mergedDocs.values()));
+  if (showToastOnResult) {
+    const pendingCount = getPendingInvitesForMe().length;
+    const activeSharedCount = state.myInvites.filter(
+      (i) => i.status === "Active" && i.workspaceOwnerId && i.workspaceOwnerId !== user.uid
+    ).length;
+    if (pendingCount > 0) {
+      showToast(`Found ${pendingCount} pending invite(s) for ${emailLower}.`);
+    } else if (activeSharedCount > 0) {
+      showToast(
+        `Checked invites for ${emailLower} — ${activeSharedCount} shared workspace(s) already Active (see Invitations & Shared Workspaces below).`
+      );
+    } else {
+      showToast(`Checked invites for ${emailLower} — none found in ${FIRESTORE_PROJECT_ID}.`);
+    }
+  }
+  return state.myInvites;
 }
 
 async function lookupInviteDirectlyWeb(rawInput) {
@@ -1841,7 +1899,8 @@ async function commitWorkspaceInvite({
     }
     throw err;
   }
-  state.generatedPendingInvite = pass;
+  const resultPass = { ...pass, alreadyActiveMember: existingMemberExists };
+  state.generatedPendingInvite = resultPass;
   logBreadcrumb({
     category: "System",
     action: "Generated Workspace Invite",
@@ -1849,7 +1908,7 @@ async function commitWorkspaceInvite({
     entityRef: pass.inviteId,
     severity: "Success"
   });
-  return pass;
+  return resultPass;
 }
 
 function downloadFile(filename, content, mimeType) {
@@ -2743,7 +2802,11 @@ const modalActions = {
         role
       });
       closeModal();
-      showToast(`Invited ${pass.memberEmail} (${pass.workspaceName}) as ${pass.role}. Code: ${pass.inviteCode}`);
+      showToast(
+        pass.alreadyActiveMember
+          ? `Updated shared access for ${pass.memberEmail} to ${pass.role} (already Active in Team Members).`
+          : `Invited ${pass.memberEmail} (${pass.workspaceName}) as ${pass.role}. Code: ${pass.inviteCode}`
+      );
 
       if (openGmail) {
         const emailContent = buildInviteEmailPayload({
@@ -4365,16 +4428,34 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
   }
 
   const refreshInvitesBtn = document.getElementById("refresh-invites-btn");
-  if (refreshInvitesBtn) {
-    refreshInvitesBtn.onclick = async () => {
+  const teamRefreshInvitesBtn = document.getElementById("team-refresh-invites-btn");
+  const wireRefreshInvitesBtn = (btn) => {
+    if (!btn) return;
+    btn.onclick = async () => {
       if (state.user) {
-        refreshInvitesBtn.disabled = true;
-        refreshInvitesBtn.textContent = "Checking...";
+        btn.disabled = true;
+        btn.textContent = "Checking...";
         await refreshUserInvitesNow({ showToastOnResult: true });
         render();
       }
     };
-  }
+  };
+  wireRefreshInvitesBtn(refreshInvitesBtn);
+  wireRefreshInvitesBtn(teamRefreshInvitesBtn);
+
+  viewRoot.querySelectorAll("[data-accept-invite]").forEach((btn) => {
+    btn.onclick = () => {
+      const inv = state.myInvites.find((i) => i.id === btn.dataset.acceptInvite);
+      if (inv) acceptInvite(inv).catch((e) => showToast(e?.message || "Failed to accept invite."));
+    };
+  });
+
+  viewRoot.querySelectorAll("[data-decline-invite]").forEach((btn) => {
+    btn.onclick = () => {
+      const inv = state.myInvites.find((i) => i.id === btn.dataset.declineInvite);
+      if (inv) declineOrLeaveInvite(inv).catch((e) => showToast(e?.message || "Failed to decline invite."));
+    };
+  });
 
   viewRoot.querySelectorAll("[data-switch-workspace]").forEach((btn) => {
     btn.onclick = () => {
@@ -4478,7 +4559,11 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
           plantSection,
           role
         });
-        showToast(`Generated invite ${pass.inviteCode} for ${pass.memberEmail} (${pass.workspaceName}).`);
+        showToast(
+          pass.alreadyActiveMember
+            ? `Updated active teammate ${pass.memberEmail} (${pass.workspaceName}) to ${pass.role}.`
+            : `Generated invite ${pass.inviteCode} for ${pass.memberEmail} (${pass.workspaceName}).`
+        );
         render();
       } catch (err) {
         showToast(err?.message || "Failed to generate invite link & code.");

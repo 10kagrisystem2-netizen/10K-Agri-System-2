@@ -192,17 +192,21 @@ class FeedMillViewModel(
             initialValue = emptyList()
         )
 
-    val workspaceInvites: StateFlow<List<WorkspaceInvite>> = repository.observeWorkspaceInvites(currentUserId)
-        .catch { error ->
-            if (error is CancellationException) throw error
-            Log.w(TAG, "Error observing workspace invites", error)
-            emit(emptyList())
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000L),
-            initialValue = emptyList()
+    val workspaceInvites: StateFlow<List<WorkspaceInvite>> =
+        repository.observeWorkspaceInvites(
+            workspaceOwnerId = currentUserId,
+            includeRootWorkspaceInvites = isWorkspaceOwner
         )
+            .catch { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Error observing workspace invites", error)
+                emit(emptyList())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = emptyList()
+            )
 
     val localInventoryLevels: StateFlow<List<FeedInventoryLevelEntity>> =
         (localInventoryRepository?.inventoryLevels ?: flowOf(emptyList()))
@@ -337,7 +341,12 @@ class FeedMillViewModel(
                 role = role
             ).onSuccess { inviteId ->
                 val cleanEmail = memberEmail.trim().lowercase()
-                _snackbarMessage.value = "Invited $cleanEmail ($resolvedWorkspaceName) as ${role.label}."
+                val alreadyActive = teamMembers.value.any { it.email.equals(cleanEmail, ignoreCase = true) }
+                _snackbarMessage.value = if (alreadyActive) {
+                    "Updated shared access for $cleanEmail ($resolvedWorkspaceName) to ${role.label} (already Active in Team Members)."
+                } else {
+                    "Invited $cleanEmail ($resolvedWorkspaceName) as ${role.label}."
+                }
                 logBreadcrumb(
                     actor = BreadcrumbActor.USER,
                     category = BreadcrumbCategory.SYSTEM,

@@ -22,13 +22,13 @@ import {
   inferMovementTag,
   parseBulkSkuCsv,
   todayIsoDate
-} from "./operations.js?v=20261204e";
+} from "./operations.js?v=20261204f";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261204e";
+} from "./snapshot.js?v=20261204f";
 
 export function escapeAttr(value) {
   return String(value ?? "")

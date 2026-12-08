@@ -389,8 +389,18 @@ fun TeamAccessScreen(
     val activeOption = remember(availableWorkspaces, activeWorkspaceOwnerId) {
         availableWorkspaces.firstOrNull { it.workspaceOwnerId == activeWorkspaceOwnerId }
     }
+    val activeSharedInvitesForMe = remember(allMyInvites, signedInUid) {
+        allMyInvites.filter {
+            it.resolvedStatus() == WorkspaceInviteStatus.ACTIVE &&
+                it.workspaceOwnerId.isNotBlank() &&
+                it.workspaceOwnerId != signedInUid
+        }
+    }
     val pendingTeamInvites = remember(workspaceInvites) {
         workspaceInvites.filter { it.resolvedStatus() == WorkspaceInviteStatus.PENDING }
+    }
+    val acceptedTeamInvites = remember(workspaceInvites) {
+        workspaceInvites.filter { it.resolvedStatus() == WorkspaceInviteStatus.ACTIVE }
     }
 
     Box(
@@ -866,11 +876,98 @@ fun TeamAccessScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "No pending invites found for $signedInEmail yet. If an admin already invited this email, tap Refresh Invites, confirm both apps use the same Firebase project below, or paste the Invite Link/Code below.",
+                            text = if (activeSharedInvitesForMe.isNotEmpty()) {
+                                "No pending invites waiting — your ${activeSharedInvitesForMe.size} shared workspace invite(s) below are already Active."
+                            } else {
+                                "No pending invites found for $signedInEmail yet. If an admin already invited this email, tap Refresh Invites, confirm both apps use the same Firebase project below, or paste the Invite Link/Code below."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp)
                         )
+                    }
+                }
+            }
+
+            if (activeSharedInvitesForMe.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Joined Workspace Invites (${activeSharedInvitesForMe.size})",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = ForestEmerald
+                    )
+                }
+                items(activeSharedInvitesForMe, key = { "active_${it.id}" }) { invite ->
+                    val isCurrentlyViewing = invite.workspaceOwnerId == activeWorkspaceOwnerId
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isCurrentlyViewing) {
+                                ForestEmerald.copy(alpha = 0.08f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            }
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isCurrentlyViewing) ForestEmerald else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("joined_invite_card_${invite.workspaceOwnerId}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = ForestEmerald,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = invite.workspaceName.ifBlank { "Bulacan Plant" },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = "Invited by ${invite.invitedByEmail.ifBlank { invite.ownerEmail }} • Already Active",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            RoleBadgeChip(role = invite.resolvedRole())
+                            if (isCurrentlyViewing) {
+                                Surface(
+                                    color = ForestEmerald.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Active Now",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = ForestEmerald,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                    )
+                                }
+                            } else {
+                                Button(
+                                    onClick = { onSwitchWorkspace(invite.workspaceOwnerId) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("switch_joined_invite_${invite.workspaceOwnerId}")
+                                ) {
+                                    Text("Switch")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1126,6 +1223,7 @@ fun TeamAccessScreen(
                     activeRole = activeRole,
                     isWorkspaceOwner = isWorkspaceOwner,
                     pendingInvites = pendingTeamInvites,
+                    acceptedInvites = acceptedTeamInvites,
                     generatedPass = generatedPendingPass,
                     onGenerateInvite = { email, displayName, plantSection, role, onGenerated ->
                         onInviteMember(email, displayName, role, plantSection) { inviteId ->

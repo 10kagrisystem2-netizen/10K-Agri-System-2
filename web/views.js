@@ -23,7 +23,7 @@ import {
   resolvedDispatchStatus,
   resolveRole,
   todayIsoDate
-} from "./operations.js?v=20261204e";
+} from "./operations.js?v=20261204f";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -2253,7 +2253,11 @@ export function renderTeamTab(state, activeRole, {
   pinnedPendingInviteId = ""
 }) {
   const pendingInvites = state.workspaceInvites.filter((i) => i.status === "Pending");
+  const acceptedInvites = state.workspaceInvites.filter((i) => i.status === "Active");
   const myPending = state.myInvites.filter((i) => i.status === "Pending");
+  const myActiveShared = state.myInvites.filter(
+    (i) => i.status === "Active" && i.workspaceOwnerId && i.workspaceOwnerId !== state.user?.uid
+  );
   const sharedWorkspaces = availableWorkspaces.filter((w) => w.workspaceOwnerId !== state.user?.uid);
   const ownerEmailDisplay =
     state.activeWorkspaceOwnerId === state.user?.uid
@@ -2263,7 +2267,85 @@ export function renderTeamTab(state, activeRole, {
         "Owner";
 
   const syncErrorSummary = getWorkspaceSyncErrorSummary(workspaceSync);
+  const myInvitesCardHtml = `
+    <div class="card" id="my-invitations-card" style="display:grid; gap:12px;">
+      <div class="section-head" style="margin-bottom:0;">
+        <div>
+          <h3>Invitations for Your Account (${myPending.length} pending${myActiveShared.length ? ` • ${myActiveShared.length} joined` : ""})</h3>
+          <div style="font-size:12px; color:var(--muted);">
+            Pending and accepted workspace invitations addressed to <strong>${escapeHtml(state.user?.email || "your Google email")}</strong>.
+          </div>
+        </div>
+        <button id="team-refresh-invites-btn" class="btn btn-sm">Refresh Invites</button>
+      </div>
+      ${
+        workspaceSync.inviteError
+          ? `<div class="banner banner-critical">
+              <div>
+                <strong>Unable to check invites for ${escapeHtml(state.user?.email || "your account")}</strong>
+                <div style="font-size:12px; color:#6b1f18;">${escapeHtml(workspaceSync.inviteError)}</div>
+              </div>
+            </div>`
+          : ""
+      }
+      ${
+        myPending.length
+          ? myPending
+              .map(
+                (inv) => `
+                  <div class="banner" style="margin:0;">
+                    <div>
+                      <strong>Pending Invitation: ${escapeHtml(inv.workspaceName || "Bulacan Plant")}</strong>
+                      <div style="font-size:12px; color:#36453e;">
+                        Invited by ${escapeHtml(inv.invitedByEmail || inv.ownerEmail || "Admin")} • Role: <strong>${escapeHtml(inv.role)}</strong>
+                      </div>
+                    </div>
+                    <div class="action-cell">
+                      <button class="btn btn-primary btn-sm" data-accept-invite="${escapeHtml(inv.id)}">Accept &amp; Switch</button>
+                      <button class="btn btn-sm" data-decline-invite="${escapeHtml(inv.id)}">Decline</button>
+                    </div>
+                  </div>
+                `
+              )
+              .join("")
+          : ""
+      }
+      ${
+        myActiveShared.length
+          ? myActiveShared
+              .map((inv) => {
+                const isActiveNow = inv.workspaceOwnerId === state.activeWorkspaceOwnerId;
+                return `
+                  <div class="workspace-item ${isActiveNow ? "active" : ""}">
+                    <div>
+                      <strong>${escapeHtml(inv.workspaceName || "Bulacan Plant")}</strong>
+                      <div style="font-size:12px; color:var(--muted);">
+                        Invited by ${escapeHtml(inv.invitedByEmail || inv.ownerEmail || "Admin")} • Already Active • Role: <strong>${escapeHtml(resolveRole(inv.role).label)}</strong>
+                      </div>
+                    </div>
+                    <div class="action-cell">
+                      ${
+                        isActiveNow
+                          ? `<span class="pill pill-healthy">Active Now</span>`
+                          : `<button class="btn btn-primary btn-sm" data-switch-workspace="${escapeHtml(inv.workspaceOwnerId)}">Switch Workspace</button>`
+                      }
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")
+          : ""
+      }
+      ${
+        !workspaceSync.inviteError && !myPending.length && !myActiveShared.length
+          ? `<div class="empty-state">No workspace invitations found yet for ${escapeHtml(state.user?.email || "this account")}. Click <strong>Refresh Invites</strong> or paste an invite code/link below.</div>`
+          : ""
+      }
+    </div>
+  `;
+
   return `
+    ${myInvitesCardHtml}
     <div class="card" style="display:grid; gap:12px;">
       <div class="section-head" style="margin-bottom:0;">
         <div>
@@ -2584,20 +2666,61 @@ export function renderTeamTab(state, activeRole, {
               })
               .join("")}
           </tbody></table></div>`
-        : `<div class="empty-state">No pending team invitations yet — use the generator above to create an invite link or code for a specific plant.</div>`;
+        : `<div class="empty-state">${
+            acceptedInvites.length
+              ? `No pending invites awaiting sign-in — ${acceptedInvites.length} invited teammate(s) have already joined (listed below and in Team Members).`
+              : `No pending team invitations yet — use the generator above to create an invite link or code for a specific plant.`
+          }</div>`;
+
+      const acceptedTableHtml = acceptedInvites.length
+        ? `<div style="margin-top:14px; border-top:1px solid var(--border); padding-top:12px;">
+            <div style="font-size:12.5px; font-weight:700; color:var(--emerald-dark); margin-bottom:8px;">
+              Joined / Active Invites (${acceptedInvites.length})
+            </div>
+            <div class="table-wrap"><table><thead><tr><th>Teammate &amp; Plant</th><th>Invite Code</th><th>Access Level</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+              ${acceptedInvites
+                .map((inv) => {
+                  const plantScope = extractPlantFromWorkspaceName(inv.workspaceName);
+                  const code = buildWorkspaceInviteCode({
+                    inviteId: inv.id,
+                    workspaceOwnerId: inv.workspaceOwnerId || state.activeWorkspaceOwnerId,
+                    plantSection: plantScope
+                  });
+                  return `<tr>
+                    <td>
+                      <strong>${escapeHtml(inv.memberEmail)}</strong>
+                      <div style="margin-top:4px; display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                        <span class="plant-pill">${escapeHtml(plantScope === "ALL" ? "All Plants" : plantScope)}</span>
+                        ${inv.memberDisplayName ? `<span style="font-size:11px; color:var(--muted);">${escapeHtml(inv.memberDisplayName)}</span>` : ""}
+                      </div>
+                    </td>
+                    <td><code class="code-pill">${escapeHtml(code)}</code></td>
+                    <td>${statusPill(resolveRole(inv.role).label)}</td>
+                    <td><span class="pill pill-healthy">Joined • Active</span></td>
+                    <td class="action-cell">
+                      <button class="btn btn-sm" data-copy-invite-code="${escapeHtml(inv.id)}">Copy Code</button>
+                      <button class="btn btn-sm" data-copy-invite-link="${escapeHtml(inv.id)}">Copy Link</button>
+                    </td>
+                  </tr>`;
+                })
+                .join("")}
+            </tbody></table></div>
+          </div>`
+        : "";
 
       return `
         <div class="card" id="pending-invites-card">
           <div class="section-head">
             <div>
-              <h3>Pending Invites (${pendingInvites.length})</h3>
-              <div style="font-size:12px; color:var(--muted);">Generate plant-specific invitation links/codes and track teammates awaiting sign-in.</div>
+              <h3>Pending Invites (${pendingInvites.length}${acceptedInvites.length ? ` pending • ${acceptedInvites.length} joined` : ""})</h3>
+              <div style="font-size:12px; color:var(--muted);">Generate plant-specific invitation links/codes and track both pending and joined teammates.</div>
             </div>
             <span class="pill pill-neutral">${escapeHtml(formatPlantWorkspaceName(defaultPlant))}</span>
           </div>
           ${generatorHtml}
           ${readyPassHtml}
           ${tableHtml}
+          ${acceptedTableHtml}
         </div>
       `;
     })()}

@@ -1659,6 +1659,13 @@ test("Invite link lookup, missing team_invites accept, and Admin re-invite permi
       updatedAt: ts,
     })
   );
+  // Owner Alice can list her own workspace_invites, and accepted Dan can list by memberUid as well as verified email
+  await assertSucceeds(
+    aliceDb.collection("workspace_invites").where("workspaceOwnerId", "==", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    danDb.collection("workspace_invites").where("memberUid", "==", DAN_UID).get()
+  );
   // Delegated Admin Dan can list users/{owner}/team_invites for Alice's workspace
   await assertSucceeds(danDb.collection(`users/${ALICE_UID}/team_invites`).get());
   // Deleting missing team_invites doc cleanly no-ops for recipient while existing invite cannot be deleted by non-recipient outsider

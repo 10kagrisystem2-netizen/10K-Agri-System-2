@@ -51,6 +51,8 @@ import com.example.domain.normalizePlantSectionTarget
 import com.example.domain.parseInviteQueryParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
@@ -2782,17 +2784,51 @@ class PlantRepository(
                 } else null
             }
 
-    fun observeWorkspaceInvites(workspaceOwnerId: String): Flow<List<WorkspaceInvite>> =
-        userDoc(workspaceOwnerId).collection("team_invites")
+    fun observeWorkspaceInvites(
+        workspaceOwnerId: String,
+        includeRootWorkspaceInvites: Boolean = false
+    ): Flow<List<WorkspaceInvite>> {
+        val teamInvitesFlow = userDoc(workspaceOwnerId).collection("team_invites")
             .snapshots()
             .map { snap ->
                 snap.toObjects(WorkspaceInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .sortedWith(
-                        compareBy<WorkspaceInvite> {
-                            if (it.resolvedStatus() == WorkspaceInviteStatus.PENDING) 0 else 1
-                        }.thenBy { it.memberEmail.lowercase() }
-                    )
             }
+        if (!includeRootWorkspaceInvites) {
+            return teamInvitesFlow.map { list ->
+                list.sortedWith(
+                    compareBy<WorkspaceInvite> {
+                        if (it.resolvedStatus() == WorkspaceInviteStatus.PENDING) 0 else 1
+                    }.thenBy { it.memberEmail.lowercase() }
+                )
+            }
+        }
+        val rootInvitesFlow = db.collection("workspace_invites")
+            .whereEqualTo("workspaceOwnerId", workspaceOwnerId)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(WorkspaceInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                emit(emptyList())
+            }
+        return combine(teamInvitesFlow, rootInvitesFlow) { subList, rootList ->
+            val merged = linkedMapOf<String, WorkspaceInvite>()
+            rootList.forEach { inv ->
+                val key = inv.id.ifBlank { "${inv.workspaceOwnerId}_${inv.memberEmail.lowercase()}" }
+                merged[key] = inv
+            }
+            subList.forEach { inv ->
+                val key = inv.id.ifBlank { "${inv.workspaceOwnerId}_${inv.memberEmail.lowercase()}" }
+                merged[key] = inv
+            }
+            merged.values.sortedWith(
+                compareBy<WorkspaceInvite> {
+                    if (it.resolvedStatus() == WorkspaceInviteStatus.PENDING) 0 else 1
+                }.thenBy { it.memberEmail.lowercase() }
+            )
+        }
+    }
 
     fun observeMyInvitesByEmail(userEmail: String): Flow<List<WorkspaceInvite>> {
         val normalized = userEmail.trim().lowercase()
@@ -2935,21 +2971,60 @@ class PlantRepository(
         }
     }
 
-    suspend fun fetchMyInvitesByEmailOnce(userEmail: String): Result<List<WorkspaceInvite>> {
+    suspend fun fetchMyInvitesByEmailOnce(
+        userEmail: String,
+        signedInUid: String = auth.currentUser?.uid.orEmpty()
+    ): Result<List<WorkspaceInvite>> {
         val normalized = userEmail.trim().lowercase()
-        if (!normalized.contains("@")) return Result.success(emptyList())
+        val cleanUid = signedInUid.trim()
+        if (!normalized.contains("@") && cleanUid.isEmpty()) return Result.success(emptyList())
         val path = "workspace_invites"
         return try {
-            val snap = db.collection("workspace_invites")
-                .whereEqualTo("memberEmail", normalized)
-                .get()
-                .await()
-            val list = snap.toObjects(WorkspaceInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                .sortedWith(
-                    compareBy<WorkspaceInvite> {
-                        if (it.resolvedStatus() == WorkspaceInviteStatus.PENDING) 0 else 1
-                    }.thenBy { it.workspaceName.lowercase() }
-                )
+            val merged = linkedMapOf<String, WorkspaceInvite>()
+            var emailQueryError: Exception? = null
+            if (normalized.contains("@")) {
+                try {
+                    val snap = db.collection("workspace_invites")
+                        .whereEqualTo("memberEmail", normalized)
+                        .get()
+                        .await()
+                    snap.toObjects(WorkspaceInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .forEach { inv ->
+                            val key = inv.id.ifBlank { "${inv.workspaceOwnerId}_${inv.memberEmail.lowercase()}" }
+                            merged[key] = inv
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emailQueryError = e
+                }
+            }
+            if (cleanUid.isNotEmpty()) {
+                try {
+                    val uidSnap = db.collection("workspace_invites")
+                        .whereEqualTo("memberUid", cleanUid)
+                        .get()
+                        .await()
+                    uidSnap.toObjects(WorkspaceInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .forEach { inv ->
+                            val key = inv.id.ifBlank { "${inv.workspaceOwnerId}_${inv.memberEmail.lowercase()}" }
+                            merged.putIfAbsent(key, inv)
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Secondary UID query only supplements accepted memberships
+                }
+            }
+            if (emailQueryError != null && merged.isEmpty()) {
+                handleFirestoreError(emailQueryError, OperationType.LIST, path)
+                return Result.failure(emailQueryError)
+            }
+            val list = merged.values.sortedWith(
+                compareBy<WorkspaceInvite> {
+                    if (it.resolvedStatus() == WorkspaceInviteStatus.PENDING) 0 else 1
+                }.thenBy { it.workspaceName.lowercase() }
+            )
             Result.success(list)
         } catch (e: CancellationException) {
             throw e

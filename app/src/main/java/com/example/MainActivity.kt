@@ -461,29 +461,38 @@ private fun WorkspaceHost(
 
     LaunchedEffect(workspaceRepo, signedInUid, userEmail, inviteRefreshNonce) {
         if (userEmail.contains("@")) {
+            var directFetchError: String? = null
+            var listenerError: String? = null
             launch {
-                workspaceRepo.fetchMyInvitesByEmailOnce(userEmail)
+                workspaceRepo.fetchMyInvitesByEmailOnce(userEmail, signedInUid)
                     .onSuccess { directList ->
-                        invitesError = null
-                        if (myInvites.isEmpty() && directList.isNotEmpty()) {
+                        directFetchError = null
+                        if (listenerError == null) {
+                            invitesError = null
+                        }
+                        if (directList.isNotEmpty() || myInvites.isEmpty()) {
                             myInvites = directList
                         }
                         invitesLoaded = true
                     }
                     .onFailure { err ->
-                        invitesError = err.localizedMessage ?: err.message ?: "Unable to check invites."
+                        directFetchError = err.localizedMessage ?: err.message ?: "Unable to check invites."
+                        invitesError = directFetchError
                         invitesLoaded = true
                     }
             }
             workspaceRepo.observeMyInvitesByEmail(userEmail)
                 .catch { error ->
                     if (error is CancellationException) throw error
-                    invitesError = error.localizedMessage ?: error.message ?: "Unable to load pending invites."
+                    listenerError = error.localizedMessage ?: error.message ?: "Unable to load pending invites."
+                    invitesError = listenerError
                     invitesLoaded = true
-                    emit(myInvites)
                 }
                 .collect { invites ->
-                    invitesError = null
+                    listenerError = null
+                    if (invites.isNotEmpty() || directFetchError == null) {
+                        invitesError = null
+                    }
                     myInvites = invites
                     invitesLoaded = true
                 }
@@ -491,6 +500,25 @@ private fun WorkspaceHost(
             invitesError = null
             myInvites = emptyList()
             invitesLoaded = true
+        }
+    }
+
+    LaunchedEffect(workspaceRepo, incomingInvitePrefill, signedInUid, userEmail) {
+        val raw = incomingInvitePrefill.trim()
+        if (raw.isNotEmpty() && userEmail.contains("@")) {
+            workspaceRepo.lookupInviteDirectly(raw, userEmail)
+                .onSuccess { matched ->
+                    if (matched != null) {
+                        invitesError = null
+                        myInvites = (myInvites + matched.invite).distinctBy { it.id }
+                    }
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: err.message
+                    if (!msg.isNullOrBlank()) {
+                        workspaceBannerToast = msg
+                    }
+                }
         }
     }
 
@@ -583,16 +611,22 @@ private fun WorkspaceHost(
             onRefreshInvites = {
                 scope.launch {
                     isRefreshingInvites = true
-                    workspaceRepo.fetchMyInvitesByEmailOnce(userEmail)
+                    workspaceRepo.fetchMyInvitesByEmailOnce(userEmail, signedInUid)
                         .onSuccess { list ->
                             invitesError = null
                             myInvites = list
                             invitesLoaded = true
                             val pendingCount = list.count { it.resolvedStatus() == WorkspaceInviteStatus.PENDING }
-                            workspaceBannerToast = if (pendingCount > 0) {
-                                "Found $pendingCount pending invite(s) for $userEmail."
-                            } else {
-                                "Checked invites for $userEmail — none pending yet."
+                            val activeSharedCount = list.count {
+                                it.resolvedStatus() == WorkspaceInviteStatus.ACTIVE && it.workspaceOwnerId != signedInUid
+                            }
+                            workspaceBannerToast = when {
+                                pendingCount > 0 ->
+                                    "Found $pendingCount pending invite(s) for $userEmail."
+                                activeSharedCount > 0 ->
+                                    "Checked invites for $userEmail — $activeSharedCount shared workspace(s) already Active (see Joined Invites or Plant Workspaces)."
+                                else ->
+                                    "Checked invites for $userEmail — none found yet."
                             }
                         }
                         .onFailure { err ->
